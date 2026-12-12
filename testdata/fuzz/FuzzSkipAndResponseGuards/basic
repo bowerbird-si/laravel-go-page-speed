@@ -1,0 +1,6 @@
+go test fuzz v1
+string("/_debugbar/open")
+string("_debugbar/*")
+string("text/html; charset=utf-8")
+string("private, ext=\"foo, public\"")
+string("style-src-attr 'none'; style-src-elem 'unsafe-inline'")

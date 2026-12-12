@@ -1,0 +1,5 @@
+go test fuzz v1
+string("{\"id\": 1, \"url\": \"https://example.com/a\"}")
+string("\"a,*,b\", W/\"deadbeef\"")
+string("gzip;q=0.8, br;q=0.5")
+string("/api/users/42/posts/99")

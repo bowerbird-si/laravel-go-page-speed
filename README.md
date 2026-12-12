@@ -64,10 +64,13 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-page-speed/blob/main/
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-2 tests · 88 PHP fixtures (counted by `kit readme`)
+31 tests · 88 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
+## Related packages
+
+- [`laravel-rust-page-speed`](https://github.com/bowerbird-si/laravel-rust-page-speed): the Rust version of this package.
 <!-- /kit:related -->
 
 ## Contributing

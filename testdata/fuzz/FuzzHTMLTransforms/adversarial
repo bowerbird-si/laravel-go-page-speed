@@ -1,0 +1,2 @@
+go test fuzz v1
+string("<!DOCTYPE html><html><head></head><body><div style=\"color:red;</style><p>x</p>\">A</div><p>< <!-- x -->em>hi</em></p><pre/>  a   b  </pre><script/>var s=\"<!-- keep -->\";</script><svg><rect style=\"fill:red;\"/></svg></body></html>")

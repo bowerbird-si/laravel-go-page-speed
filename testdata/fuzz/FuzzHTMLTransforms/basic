@@ -1,0 +1,2 @@
+go test fuzz v1
+string("<!DOCTYPE html><html><head><!-- c --><title>T</title></head><body><div style=\"color: red;\"><a href=\"https://example.com/a\">L</a></div><form method=\"get\"><input type=\"text\" disabled=\"true\"/></form><script src=\"https://cdn.example.com/a.js\"></script></body></html>")
