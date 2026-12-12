@@ -1,0 +1,86 @@
+# HTML middlewares
+
+Detailed reference for the eight HTML optimization transforms in `pagespeed` and their Laravel for Go middleware wrappers in `laravelpagespeed`.
+
+## How HTML transforms work
+
+Every transform tokenizes input in a single linear pass with `golang.org/x/net/html.Tokenizer` and performs exact byte-span splicing. None of the transforms use regular expressions, so malformed markup cannot trigger backtracking.
+
+All eight functions enforce `Limits.MaxInputBytes` (2 MiB by default) and return `*pagespeed.InputTooLargeError` (matching `errors.Is(err, pagespeed.ErrInputTooLarge)`) when exceeded. Every transform also exposes a `*WithLimits(input string, limits Limits)` variant.
+
+## Recommended order and single-pass pipeline
+
+In `go.laravel.com/web`, middleware runs around `next(r)`, so the innermost middleware transforms the response body first and the outermost middleware runs last. To avoid repeated UTF-8 and CSP checks across eight separate middleware layers, use `laravelpagespeed.PageSpeedPipeline{}` (which runs `pagespeed.DefaultPipeline()` in one middleware pass):
+
+1. `InlineCSS`
+2. `ElideAttributes`
+3. `InsertDNSPrefetch`
+4. `RemoveComments`
+5. `TrimURLs`
+6. `RemoveQuotes`
+7. `CollapseWhitespace`
+8. `DeferJavascript`
+
+To customize the subset or order, construct `pagespeed.NewPipeline(...)` and pass `&pipeline` to `laravelpagespeed.PageSpeedPipeline{Pipeline: &pipeline}`.
+
+## Transform reference
+
+### InlineCSS
+
+- **Core:** `pagespeed.InlineCSS(html)`
+- **Middleware:** `laravelpagespeed.InlineCSS{}`
+- **What it does:** Extracts safe double-quoted `style="..."` attributes into a `<style>` block inserted right before `</head>`, assigning deterministic per-call class names (`page_speed_1`, `page_speed_2`, …) starting past any existing `page_speed_N` token in the document. Merges into existing `class` attributes in place without reordering unrelated attributes or altering framework bindings (`ng-class`, `:class`, `v-bind:class`, `data-*-class`).
+- **What it skips:** Documents without a real `</head>` tag; elements inside foreign `<svg>` or `<math>` subtrees; elements carrying duplicate `style` attributes; any `style` value containing CSS comments (`/*`, `*/`), HTML entities (`&`), escapes (`\`), braces, angle brackets, `@import`, closing tags, NUL bytes, or unbalanced quotes/parentheses; and responses whose HTTP or `<meta>` CSP distinguishes `style-src-attr` from `style-src-elem` or uses style nonces/hashes.
+
+### ElideAttributes
+
+- **Core:** `pagespeed.ElideAttributes(html)`
+- **Middleware:** `laravelpagespeed.ElideAttributes{}`
+- **What it does:** Removes `method="get"` / `method=get` on `<form>` start tags and simplifies `disabled=...` and `selected=...` to boolean `disabled` and `selected` inside HTML start tags.
+- **What it skips:** Non-`<form>` elements for `method="get"`, `ng-disabled`, text nodes, comments, and `<script>`/`<style>` contents.
+
+### InsertDNSPrefetch
+
+- **Core:** `pagespeed.InsertDNSPrefetch(html)`
+- **Middleware:** `laravelpagespeed.InsertDNSPrefetch{}`
+- **What it does:** Collects unique external `http://` and `https://` hostnames in document order from `src`/`href` on `<link>`, `<img>`, `<a>`, `<iframe>`, `<video>`, `<audio>`, `<source>` and from `src` on `<script>`, then injects `<link rel="dns-prefetch" href="//host">` tags directly after the first `<head...>` start tag.
+- **What it skips:** Relative URLs, URLs inside inline `<script>`, JSON-LD, `<style>`, comments, or text nodes, URLs with userinfo (`user:pass@host`), and malformed hostnames.
+
+### RemoveComments
+
+- **Core:** `pagespeed.RemoveComments(html)`
+- **Middleware:** `laravelpagespeed.RemoveComments{}`
+- **What it does:** Strips HTML comments, CSS `/* ... */` comments inside `<style>`, and JavaScript `/* ... */` and `//` comments inside JavaScript `<script>` elements.
+- **What it preserves:** IE conditional comments (`<!--[if ...]>`, `<!--[if !IE]><!-->`, `<!--<![endif]-->`), bogus comments and XML declarations (`<?xml ...?>`), non-JavaScript `<script>` blocks (such as `application/ld+json`), CSS strings, URLs (`url(//...)`), and token boundaries (`a/**/.active`, `1px/*c*/solid`), JS strings, template literals (including nested `${...}` expressions), regex literals, ECMAScript ASI line terminators (`\n`, `\r`, U+2028, U+2029), and boundaries where deleting a comment would fuse adjacent text into HTML or closing-tag markup.
+
+### TrimURLs
+
+- **Core:** `pagespeed.TrimURLs(html)`
+- **Middleware:** `laravelpagespeed.TrimURLs{}`
+- **What it does:** Strips `http:` and `https:` from exact `src`, `href`, and `action` attributes inside HTML start tags when the value begins with `http://` or `https://`.
+- **What it preserves:** `xmlns`, `data-src`, `data-href`, non-hierarchical `http:` values, inline `<script>` and `<style>`, and text nodes.
+
+### RemoveQuotes
+
+- **Core:** `pagespeed.RemoveQuotes(html)`
+- **Middleware:** `laravelpagespeed.RemoveQuotes{}`
+- **What it does:** Strips trailing `/>` on the 14 HTML5 void elements (`pagespeed.VoidElements()`) and removes double quotes from `src`, `width`, `height`, `name`, `charset`, `align`, `border`, `crossorigin`, and `type` when valid unquoted HTML5.
+- **What it preserves:** Non-void self-closing tags such as SVG `<path .../>`, `/>` inside quoted attribute values, framework bindings (`:src`, `:type`, `:width`), empty values, values containing whitespace, quotes, `=`, `<`, `>`, `` ` ``, or NUL, trailing `/` on the final attribute, and attributes not separated by whitespace or `>` from the next attribute.
+
+### CollapseWhitespace
+
+- **Core:** `pagespeed.CollapseWhitespace(html)`
+- **Middleware:** `laravelpagespeed.CollapseWhitespace{}`
+- **What it does:** Checks that the input contains `<html` or `<!doctype` (case-insensitive), runs `RemoveComments`, and collapses redundant whitespace in text nodes while keeping a single space between indented tags (`> <`) for Livewire and Alpine compatibility.
+- **What it preserves:** Non-HTML documents, all HTML attribute values, `<pre>`, `<code>`, `<textarea>`, `<xmp>`, `<plaintext>`, `<script>`, `<style>`, `<iframe>`, `<noembed>`, `<noframes>`, and `<noscript>` contents verbatim.
+
+### DeferJavascript
+
+- **Core:** `pagespeed.DeferJavascript(html)`
+- **Middleware:** `laravelpagespeed.DeferJavascript{}`
+- **What it does:** Appends ` defer` to external `<script src="...">` start tags unless `defer` or `data-pagespeed-no-defer` is already present.
+- **What it preserves:** Inline `<script>` blocks, `<script data-src="...">`, already-deferred scripts, opted-out scripts, and `<script>` strings embedded inside JavaScript literals.
+
+## Opting out per request
+
+Inside any handler wrapped by an HTML PageSpeed middleware, call `laravelpagespeed.MarkSkipPageSpeed(r)` to leave that response unmodified. Upstream middleware can also disable HTML optimization for downstream routes with `r = r.WithContext(laravelpagespeed.WithSkipPageSpeed(r))`.

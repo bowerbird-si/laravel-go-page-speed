@@ -5,272 +5,495 @@ schema = 1
 [upstream]
 package = "renatomarinho/laravel-page-speed"
 version = "4.4.4"
-commit = "fd51fccead9e8c7550e7030ecec79e75a3b2dc77"     # the full commit SHA of that release
+commit = "fd51fccead9e8c7550e7030ecec79e75a3b2dc77"
 license = "MIT"
 url = "https://github.com/vinkius-labs/laravel-page-speed"
 
 [fixtures]
-# The fixtures come from their owner, another port of the same package. `scripts/kit parity sync`
-# copies them into `path` and copies the owner's count here; the owner's ability ids are shared.
+# The fixtures come from their owner, the Rust port of renatomarinho/laravel-page-speed.
+# `scripts/kit parity sync` copies them into `path`; ability ids are shared.
 count = 88
 source = "github.com/bowerbird-si/laravel-rust-page-speed@0dd482f065ba24e15e62841cf34a33a1ba4548c1:conformance/fixtures"
 path = "testdata/conformance"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-12
 
-# The ability rows come from the owner: `scripts/kit parity sync` adds them as planned rows. Set each
-# row's status and tests for this port; the ids stay the owner's.
+# ---------------------------------------------------------------------------
+# HTML optimization transforms
+# ---------------------------------------------------------------------------
 
 [[ability]]
 id = "html.inline_css"
 upstream = "InlineCss::apply($buffer) extracts inline style attributes into a <style> block in <head>"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestInlineCSSMatchesPHPFixtures",
+  "testdata/conformance/html-transforms.json#inline-css-basic",
+  "testdata/conformance/html-transforms.json#inline-css-duplicate-styles",
+  "testdata/conformance/html-transforms.json#inline-css-no-styles",
+]
 
 [[ability]]
 id = "html.inline_css.class_merge"
 upstream = "InlineCss::fixHTML() consolidates class attributes while preserving ng-class, :class, v-bind:class, and data-*-class"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestInlineCSSMatchesPHPFixtures",
+  "testdata/conformance/html-transforms.json#inline-css-merge-class",
+  "testdata/conformance/html-transforms.json#inline-css-js-frameworks",
+]
 
 [[ability]]
 id = "html.inline_css.safety"
 upstream = "InlineCss deterministic per-call class numbering, missing </head> guard, CSS value validation, and CSP/foreign-content guards"
-status = "planned"
+status = "diverged"
 core = false
+reason = "This port uses deterministic per-call class IDs (starting past any existing page_speed_N token), splices attributes in place without rebuilding unrelated attributes or promoting duplicate classes, skips foreign <svg>/<math> subtrees, leaves HTML unchanged when </head> is absent or when CSP distinguishes style-src-attr from style-src-elem, and leaves an inline style attribute in place if its value contains CSS structural characters, comments, entities, escapes, or closing tags."
+tests = [
+  "security_test.go::TestInlineCSSGuardsValuesClassesForeignSubtreesAndHead",
+  "laravelpagespeed/middleware_test.go::TestAPIGuardsETagPolicyCircuitRouteScopeSlowPerfAndCSP",
+]
 
 [[ability]]
 id = "html.elide_attributes"
 upstream = "ElideAttributes::apply($buffer) removes method=get and simplifies disabled/selected while preserving ng-disabled"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestElideAttributesMatchesPHPFixtures",
+  "testdata/conformance/html-transforms.json#elide-attributes-form-get",
+  "testdata/conformance/html-transforms.json#elide-attributes-disabled-selected",
+  "testdata/conformance/html-transforms.json#elide-attributes-preserve-ng-disabled",
+]
 
 [[ability]]
 id = "html.elide_attributes.tag_scope"
 upstream = "ElideAttributes scoped to HTML start tags and <form> elements"
-status = "planned"
+status = "diverged"
 core = false
+reason = "This port only modifies real HTML start tags tokenized by golang.org/x/net/html (never text nodes, comments, or script/style contents) and only removes method=get on <form> elements."
+tests = [
+  "security_test.go::TestElideTrimQuotesAndDeferStayWithinHTMLStartTags",
+]
 
 [[ability]]
 id = "html.insert_dns_prefetch"
 upstream = "InsertDNSPrefetch::apply($buffer) injects <link rel=\"dns-prefetch\"> for external resource hosts while ignoring script/JSON-LD"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestInsertDNSPrefetchMatchesPHPFixtures",
+  "testdata/conformance/html-transforms.json#dns-prefetch-external-urls",
+  "testdata/conformance/html-transforms.json#dns-prefetch-dedup-and-script-src",
+  "testdata/conformance/html-transforms.json#dns-prefetch-ignore-json-ld-and-js",
+  "testdata/conformance/html-transforms.json#dns-prefetch-no-external",
+]
 
 [[ability]]
 id = "html.insert_dns_prefetch.host_validation"
 upstream = "InsertDNSPrefetch URL host validation, document-order discovery, and <head ...> tag parsing"
-status = "planned"
+status = "diverged"
 core = false
+reason = "This port validates extracted external URLs with strict RFC parsing (rejecting userinfo and non-hostname characters), collects hosts in single-pass document order, and inserts after any <head...> start tag with attributes."
+tests = [
+  "security_test.go::TestInsertDNSPrefetchRejectsMalformedAndUserinfoURLs",
+]
 
 [[ability]]
 id = "html.remove_comments.html"
 upstream = "RemoveComments::apply($buffer) removes HTML comments while preserving IE conditional comments"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestRemoveCommentsMatchesPHPFixtures",
+  "testdata/conformance/html-transforms.json#remove-comments-html-basic",
+  "testdata/conformance/html-transforms.json#remove-comments-conditional-ie",
+  "testdata/conformance/html-transforms.json#remove-comments-text-slashes-preserved",
+]
 
 [[ability]]
 id = "html.remove_comments.css"
 upstream = "RemoveComments::apply($buffer) removes CSS block comments inside <style>"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestRemoveCommentsMatchesPHPFixtures",
+  "testdata/conformance/html-transforms.json#remove-comments-css-style",
+]
 
 [[ability]]
 id = "html.remove_comments.js"
 upstream = "RemoveComments::apply($buffer) removes JS single-line and multi-line comments inside <script> while preserving strings, templates, regexes, and URLs"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestRemoveCommentsMatchesPHPFixtures",
+  "testdata/conformance/html-transforms.json#remove-comments-js-single-and-multiline",
+  "testdata/conformance/html-transforms.json#remove-comments-js-urls-and-strings",
+  "testdata/conformance/html-transforms.json#remove-comments-js-regex-and-template",
+]
 
 [[ability]]
 id = "html.remove_comments.safety"
 upstream = "RemoveComments boundary preservation, CSS token/string protection, JS ASI line-terminator preservation, and non-JS <script> preservation"
-status = "planned"
+status = "diverged"
 core = false
+reason = "This port skips non-JavaScript <script> types (such as application/ld+json), never strips // inside <style>, preserves CSS token boundaries and JS ASI line terminators (including U+2028/U+2029), runs in linear time without per-comment lookahead, and keeps a boundary when removing a comment would join adjacent text into HTML or closing-tag markup."
+tests = [
+  "security_test.go::TestRemoveCommentsPreservesMarkupCSSTokensAndJSASI",
+  "security_test.go::TestSkipPathAndAdversarialInputsScaleLinearly",
+]
 
 [[ability]]
 id = "html.trim_urls"
 upstream = "TrimUrls::apply($buffer) strips http:/https: from src, href, and action while preserving xmlns and JS"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestTrimURLsMatchesPHPFixtures",
+  "testdata/conformance/html-transforms.json#trim-urls-basic",
+  "testdata/conformance/html-transforms.json#trim-urls-preserve-xmlns-and-js",
+  "testdata/conformance/html-transforms.json#trim-urls-single-and-double-quotes",
+]
 
 [[ability]]
 id = "html.trim_urls.tag_scope"
 upstream = "TrimUrls scoped to exact src, href, and action attributes in start tags with http(s):// values"
-status = "planned"
+status = "diverged"
 core = false
+reason = "This port only rewrites exact src, href, and action attributes inside HTML start tags whose value begins with http:// or https://, leaving data-src, data-href, non-hierarchical http: values, and text nodes untouched."
+tests = [
+  "security_test.go::TestElideTrimQuotesAndDeferStayWithinHTMLStartTags",
+]
 
 [[ability]]
 id = "html.remove_quotes.void_elements"
 upstream = "RemoveQuotes::apply($buffer) removes trailing /> on HTML5 void elements while preserving non-void SVG elements"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestRemoveQuotesMatchesPHPFixtures",
+  "testdata/conformance/html-transforms.json#remove-quotes-void-elements",
+  "testdata/conformance/html-transforms.json#remove-quotes-preserve-svg-non-void",
+]
 
 [[ability]]
 id = "html.remove_quotes.attributes"
 upstream = "RemoveQuotes::apply($buffer) removes safe double quotes on 9 targeted attributes while preserving spaces and framework bindings"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestRemoveQuotesMatchesPHPFixtures",
+  "testdata/conformance/html-transforms.json#remove-quotes-targeted-attributes",
+  "testdata/conformance/html-transforms.json#remove-quotes-preserve-spaces-and-vue",
+]
 
 [[ability]]
 id = "html.remove_quotes.html5_safety"
 upstream = "RemoveQuotes HTML5 unquoted attribute value validation"
-status = "planned"
+status = "diverged"
 core = false
+reason = "This port keeps quotes whenever HTML5 requires them (empty values, values containing quotes, equals, angle brackets, or backticks, or a trailing slash on the final attribute) and never alters /> inside quoted attribute values."
+tests = [
+  "security_test.go::TestElideTrimQuotesAndDeferStayWithinHTMLStartTags",
+]
 
 [[ability]]
 id = "html.collapse_whitespace"
 upstream = "CollapseWhitespace::apply($buffer) checks for HTML document, removes comments, collapses whitespace, and preserves > < spacing"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestCollapseWhitespaceMatchesPHPFixtures",
+  "testdata/conformance/html-transforms.json#collapse-whitespace-basic",
+  "testdata/conformance/html-transforms.json#collapse-whitespace-non-html-unchanged",
+  "testdata/conformance/html-transforms.json#collapse-whitespace-js-comments-issue-170",
+]
 
 [[ability]]
 id = "html.collapse_whitespace.preserve_tags"
 upstream = "CollapseWhitespace preserves whitespace inside <pre>, <code>, <textarea>, and Livewire/Alpine attributes"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestCollapseWhitespaceMatchesPHPFixtures",
+  "testdata/conformance/html-transforms.json#collapse-whitespace-preserve-pre-code-textarea",
+  "testdata/conformance/html-transforms.json#collapse-whitespace-livewire-alpine",
+]
 
 [[ability]]
 id = "html.collapse_whitespace.rawtext_safety"
 upstream = "CollapseWhitespace preserves <script>, <style>, <xmp>, <plaintext>, and attribute whitespace with a single-pass scanner"
-status = "planned"
+status = "diverged"
 core = false
+reason = "This port uses golang.org/x/net/html single-pass tokenization and preserves whitespace verbatim inside <pre>, <code>, <textarea>, <xmp>, <plaintext>, <script>, <style>, <iframe>, <noembed>, <noframes>, <noscript>, and all HTML attributes."
+tests = [
+  "security_test.go::TestCollapseWhitespacePreservesFormattedAndRawtextElements",
+  "security_test.go::TestHTML5ScannerAlignmentProtectsRawtextEndTagsAndAttributes",
+]
 
 [[ability]]
 id = "html.defer_javascript"
 upstream = "DeferJavascript::apply($buffer) adds defer to external <script src>, respects defer and data-pagespeed-no-defer, and skips inline scripts"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestDeferJavascriptMatchesPHPFixtures",
+  "testdata/conformance/html-transforms.json#defer-javascript-external",
+  "testdata/conformance/html-transforms.json#defer-javascript-preserve-defer-and-no-defer",
+  "testdata/conformance/html-transforms.json#defer-javascript-skip-inline",
+  "testdata/conformance/html-transforms.json#defer-javascript-with-type-async-integrity",
+]
 
 [[ability]]
 id = "html.defer_javascript.tag_scope"
 upstream = "DeferJavascript scoped to real <script> start tags with exact src attribute and clean single-space formatting"
-status = "planned"
+status = "diverged"
 core = false
+reason = "This port only inspects real <script> start tags with an exact src attribute (never matching data-src or <script> substrings inside inline script strings) and appends a single space before defer."
+tests = [
+  "security_test.go::TestElideTrimQuotesAndDeferStayWithinHTMLStartTags",
+]
+
+# ---------------------------------------------------------------------------
+# Specs, utilities, config, and middleware guards
+# ---------------------------------------------------------------------------
 
 [[ability]]
 id = "specs.void_elements"
 upstream = "HtmlSpecs::voidElements() returns the 14 lowercase HTML5 void elements"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestVoidElementsAndConfigDefaultsMatchPHP",
+  "testdata/conformance/skip-and-guards.json#skip-default-debugbar",
+]
 
 [[ability]]
 id = "util.format_bytes"
 upstream = "FormatsBytes::formatBytes($bytes) formats byte sizes in B/KB/MB/GB/TB"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestFormatBytesMatchesPHPFixtures",
+  "testdata/conformance/api-middlewares.json#format-bytes-zero",
+  "testdata/conformance/api-middlewares.json#format-bytes-1536",
+  "testdata/conformance/api-middlewares.json#format-bytes-1gb",
+]
 
 [[ability]]
 id = "config.enable"
 upstream = "config('laravel-page-speed.enable') / LARAVEL_PAGE_SPEED_ENABLE (default true)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelpagespeed/middleware_test.go::TestPackageRegistersConfigDefaultsAndEnableFlagControlsProcessing",
+  "testdata/conformance/skip-and-guards.json#guard-disabled",
+]
 
 [[ability]]
 id = "config.skip"
 upstream = "config('laravel-page-speed.skip') default 35 patterns and wildcard path matching"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestVoidElementsAndConfigDefaultsMatchPHP",
+  "conformance_test.go::TestSkipPatternsMatchPHPFixtures",
+  "testdata/conformance/skip-and-guards.json#skip-default-debugbar",
+  "testdata/conformance/skip-and-guards.json#skip-custom-wildcard-match",
+]
 
 [[ability]]
 id = "middleware.response_guards"
 upstream = "PageSpeed::shouldProcessPageSpeed() and HTML Content-Type check (skip streamed, binary, and non-HTML)"
-status = "planned"
+status = "diverged"
 core = true
+reason = "This port matches PHP's skip rules for non-HTML, streamed, and binary responses, and adds stricter HTTP integrity guards: it requires an explicit text/html Content-Type (skipping absent Content-Type), and skips responses with Cache-Control: no-transform, pre-computed validators/digests, non-identity Content-Encoding, or CSP header/meta inline hashes."
+tests = [
+  "laravelpagespeed/middleware_test.go::TestSkipsRoutesNonHTMLStreamsFilesDownloadsOptOutAndOversized",
+  "conformance_test.go::TestResponseGuardsMatchPHPFixtures",
+  "security_test.go::TestHTMLAndAPIEligibilityAndCSPGuards",
+  "testdata/conformance/skip-and-guards.json#guard-html-with-charset",
+  "testdata/conformance/skip-and-guards.json#guard-json-skipped",
+  "testdata/conformance/skip-and-guards.json#guard-streamed-skipped",
+  "testdata/conformance/skip-and-guards.json#guard-binary-skipped",
+]
 
 [[ability]]
 id = "middleware.size_limit_and_streaming"
 upstream = "Bounded response body reading (max_response_bytes) with frame replay and zero stream buffering"
-status = "planned"
+status = "diverged"
 core = true
+reason = "In go.laravel.com/web, streamed responses, files, downloads, proxies, and wrapped standard handlers carry nil res.Body and pass straight through middleware without buffering. Buffered responses larger than MaxResponseBytes (2 MiB default) pass through unchanged, and core transforms enforce Limits.MaxInputBytes."
+tests = [
+  "laravelpagespeed/middleware_test.go::TestSkipsRoutesNonHTMLStreamsFilesDownloadsOptOutAndOversized",
+  "security_test.go::TestSizeLimitRejectsOversizedInputs",
+]
 
 [[ability]]
 id = "middleware.debug_metrics"
 upstream = "PageSpeed::logPerformanceMetrics() debug logging when app.debug is enabled"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "laravelpagespeed/middleware_test.go::TestDebugMetricsLogsEventWhenAppDebugIsEnabled",
+]
 
 [[ability]]
 id = "provider.register"
 upstream = "ServiceProvider registers package configuration defaults"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "laravelpagespeed/middleware_test.go::TestPackageRegistersConfigDefaultsAndEnableFlagControlsProcessing",
+]
 
 [[ability]]
 id = "provider.publish_config"
 upstream = "ServiceProvider::boot() publishes config/laravel-page-speed.php via vendor:publish"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Laravel for Go packages use a typed Config struct populated from config.Env and programmatic configure callbacks passed to laravelpagespeed.New(...) via laravel.Options.Packages rather than publishing a PHP array file."
+tests = [
+  "laravelpagespeed/middleware_test.go::TestPackageRegistersConfigDefaultsAndEnableFlagControlsProcessing",
+]
+
+# ---------------------------------------------------------------------------
+# API middlewares
+# ---------------------------------------------------------------------------
 
 [[ability]]
 id = "api.minify_json"
 upstream = "MinifyJson compacts JSON responses and leaves invalid JSON untouched"
-status = "planned"
+status = "diverged"
 core = false
+reason = "This port strictly validates JSON with encoding/json.Compact, strips only insignificant whitespace without altering numeric tokens or slashes, leaves invalid JSON untouched, and skips streamed responses or responses with validators, digests, downloads, or Cache-Control: no-transform."
+tests = [
+  "conformance_test.go::TestMinifyJSONMatchesExpectedBehavior",
+  "laravelpagespeed/middleware_test.go::TestAPIMiddlewaresWorkEndToEnd",
+  "laravelpagespeed/middleware_test.go::TestAPIGuardsETagPolicyCircuitRouteScopeSlowPerfAndCSP",
+  "testdata/conformance/api-middlewares.json#minify-json-pretty",
+  "testdata/conformance/api-middlewares.json#minify-json-invalid-passthrough",
+]
 
 [[ability]]
 id = "api.etag"
 upstream = "ApiETag generates MD5/SHA1/SHA256 ETags, returns 304 on If-None-Match, and sets Cache-Control"
-status = "planned"
+status = "diverged"
 core = false
+reason = "This port matches PHP's ETag digests and 304 responses while parsing quoted If-None-Match lists across all header fields per RFC 9110 (including non-ASCII opaque-tags and strict sole-member wildcard handling) and preserving any explicit Cache-Control header instead of replacing it."
+tests = [
+  "conformance_test.go::TestAPIETagMatchesPHPFixtures",
+  "laravelpagespeed/middleware_test.go::TestAPIMiddlewaresWorkEndToEnd",
+  "laravelpagespeed/middleware_test.go::TestAPIGuardsETagPolicyCircuitRouteScopeSlowPerfAndCSP",
+  "testdata/conformance/api-middlewares.json#api-etag-md5",
+  "testdata/conformance/api-middlewares.json#api-etag-sha256",
+  "testdata/conformance/api-middlewares.json#api-etag-304-match",
+]
 
 [[ability]]
 id = "api.security_headers"
 upstream = "ApiSecurityHeaders sets 7 protective API headers including HTTPS-only HSTS without overriding existing headers"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestAPISecurityHeadersMatchPHPFixtures",
+  "laravelpagespeed/middleware_test.go::TestAPIMiddlewaresWorkEndToEnd",
+  "testdata/conformance/api-middlewares.json#api-security-http",
+  "testdata/conformance/api-middlewares.json#api-security-https-hsts",
+  "testdata/conformance/api-middlewares.json#api-security-preserve-existing",
+]
 
 [[ability]]
 id = "api.compression"
 upstream = "ApiResponseCompression compresses large API responses with gzip, sets Vary, and supports metrics and skip-error options"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestAPICompressionMatchesPHPFixtures",
+  "laravelpagespeed/middleware_test.go::TestAPIMiddlewaresWorkEndToEnd",
+  "testdata/conformance/api-middlewares.json#api-compression-gzip-large",
+  "testdata/conformance/api-middlewares.json#api-compression-skip-small",
+  "testdata/conformance/api-middlewares.json#api-compression-skip-error",
+]
 
 [[ability]]
 id = "api.compression.brotli"
 upstream = "ApiResponseCompression optional PHP brotli_compress extension"
-status = "planned"
+status = "diverged"
 core = false
+reason = "This port ships pure-Go standard library gzip compression without adding an external Brotli encoder dependency; clients accepting gzip receive gzip encoding and responses otherwise pass through unchanged."
 
 [[ability]]
 id = "api.performance_headers"
 upstream = "ApiPerformanceHeaders adds X-Response-Time, X-Request-ID, and slow request X-Performance-Warning"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "laravelpagespeed/middleware_test.go::TestAPIMiddlewaresWorkEndToEnd",
+  "laravelpagespeed/middleware_test.go::TestAPIGuardsETagPolicyCircuitRouteScopeSlowPerfAndCSP",
+]
 
 [[ability]]
 id = "api.performance_headers.runtime_metrics"
 upstream = "ApiPerformanceHeaders PHP memory_get_peak_usage() and DB::enableQueryLog() headers"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Go HTTP servers share one runtime heap across concurrent goroutines and Laravel for Go 0.3 does not expose a global per-request DB query log; handlers may record counts via RecordQueries or IncrementQueries when tracking queries."
 
 [[ability]]
 id = "api.response_cache"
 upstream = "ApiResponseCache caches GET API responses with TTL, dynamic path tagging with ID normalization, vary headers, and mutation invalidation"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "conformance_test.go::TestAPICacheTagsMatchPHPFixtures",
+  "laravelpagespeed/middleware_test.go::TestAPIMiddlewaresWorkEndToEnd",
+  "laravelpagespeed/middleware_test.go::TestAPICacheEnforcesIsolationRFC9111AndCookies",
+  "testdata/conformance/api-middlewares.json#api-cache-tags-numeric-id",
+  "testdata/conformance/api-middlewares.json#api-cache-tags-uuid",
+  "testdata/conformance/api-middlewares.json#api-cache-tags-ulid",
+]
 
 [[ability]]
 id = "api.response_cache.backend_and_route_rules"
 upstream = "ApiResponseCache external Laravel cache store selection (store/redis) and per-route TTL/tag maps"
-status = "planned"
+status = "diverged"
 core = false
+reason = "This port provides a bounded, RFC 9111-aware in-memory ResponseCache with dynamic path tagging, origin/user/variant isolation, Connection-nominated hop-by-hop stripping, and full tag-index cleanup; external Redis/file cache store selection and per-route TTL/tag maps are not part of v0.1."
+tests = [
+  "security_test.go::TestAPIETagCacheCircuitBreakerAndHealthBehavior",
+  "laravelpagespeed/middleware_test.go::TestAPICacheEnforcesIsolationRFC9111AndCookies",
+]
 
 [[ability]]
 id = "api.circuit_breaker"
 upstream = "ApiCircuitBreaker closed/open/half-open state machine with failure/slow thresholds, scope (endpoint/route/path), and 503 fallback"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "security_test.go::TestAPIETagCacheCircuitBreakerAndHealthBehavior",
+  "laravelpagespeed/middleware_test.go::TestAPIMiddlewaresWorkEndToEnd",
+  "laravelpagespeed/middleware_test.go::TestAPIGuardsETagPolicyCircuitRouteScopeSlowPerfAndCSP",
+]
 
 [[ability]]
 id = "api.health_check"
 upstream = "ApiHealthCheck serves cached JSON health reports at the configured endpoint with 200/503 status"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "security_test.go::TestAPIETagCacheCircuitBreakerAndHealthBehavior",
+  "laravelpagespeed/middleware_test.go::TestAPIMiddlewaresWorkEndToEnd",
+]
 
 [[ability]]
 id = "api.health_check.php_probes"
 upstream = "ApiHealthCheck PHP probe config toggles, latency thresholds, and runtime fields (memory_limit, PHP_VERSION, Laravel version, DB/Cache/Queue/Disk probes)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Laravel for Go 0.3 has no PHP memory_limit, PHP_VERSION, or implicit global DB/Cache/Queue facades; APIHealthCheck accepts explicit pluggable HealthProbe functions and ApplicationInfo metadata instead of built-in PHP runtime probes and per-probe config keys."
