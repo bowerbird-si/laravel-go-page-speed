@@ -1,0 +1,276 @@
+# The PHP parity contract for this port. Format: the kit's parity/README.md.
+# Validate with `scripts/kit parity validate`; the README's parity table is generated from it.
+schema = 1
+
+[upstream]
+package = "renatomarinho/laravel-page-speed"
+version = "4.4.4"
+commit = "fd51fccead9e8c7550e7030ecec79e75a3b2dc77"     # the full commit SHA of that release
+license = "MIT"
+url = "https://github.com/vinkius-labs/laravel-page-speed"
+
+[fixtures]
+# The fixtures come from their owner, another port of the same package. `scripts/kit parity sync`
+# copies them into `path` and copies the owner's count here; the owner's ability ids are shared.
+count = 88
+source = "github.com/bowerbird-si/laravel-rust-page-speed@0dd482f065ba24e15e62841cf34a33a1ba4548c1:conformance/fixtures"
+path = "testdata/conformance"
+
+[parity]
+level = "partial"
+verified = 2026-12-12
+
+# The ability rows come from the owner: `scripts/kit parity sync` adds them as planned rows. Set each
+# row's status and tests for this port; the ids stay the owner's.
+
+[[ability]]
+id = "html.inline_css"
+upstream = "InlineCss::apply($buffer) extracts inline style attributes into a <style> block in <head>"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html.inline_css.class_merge"
+upstream = "InlineCss::fixHTML() consolidates class attributes while preserving ng-class, :class, v-bind:class, and data-*-class"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html.inline_css.safety"
+upstream = "InlineCss deterministic per-call class numbering, missing </head> guard, CSS value validation, and CSP/foreign-content guards"
+status = "planned"
+core = false
+
+[[ability]]
+id = "html.elide_attributes"
+upstream = "ElideAttributes::apply($buffer) removes method=get and simplifies disabled/selected while preserving ng-disabled"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html.elide_attributes.tag_scope"
+upstream = "ElideAttributes scoped to HTML start tags and <form> elements"
+status = "planned"
+core = false
+
+[[ability]]
+id = "html.insert_dns_prefetch"
+upstream = "InsertDNSPrefetch::apply($buffer) injects <link rel=\"dns-prefetch\"> for external resource hosts while ignoring script/JSON-LD"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html.insert_dns_prefetch.host_validation"
+upstream = "InsertDNSPrefetch URL host validation, document-order discovery, and <head ...> tag parsing"
+status = "planned"
+core = false
+
+[[ability]]
+id = "html.remove_comments.html"
+upstream = "RemoveComments::apply($buffer) removes HTML comments while preserving IE conditional comments"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html.remove_comments.css"
+upstream = "RemoveComments::apply($buffer) removes CSS block comments inside <style>"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html.remove_comments.js"
+upstream = "RemoveComments::apply($buffer) removes JS single-line and multi-line comments inside <script> while preserving strings, templates, regexes, and URLs"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html.remove_comments.safety"
+upstream = "RemoveComments boundary preservation, CSS token/string protection, JS ASI line-terminator preservation, and non-JS <script> preservation"
+status = "planned"
+core = false
+
+[[ability]]
+id = "html.trim_urls"
+upstream = "TrimUrls::apply($buffer) strips http:/https: from src, href, and action while preserving xmlns and JS"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html.trim_urls.tag_scope"
+upstream = "TrimUrls scoped to exact src, href, and action attributes in start tags with http(s):// values"
+status = "planned"
+core = false
+
+[[ability]]
+id = "html.remove_quotes.void_elements"
+upstream = "RemoveQuotes::apply($buffer) removes trailing /> on HTML5 void elements while preserving non-void SVG elements"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html.remove_quotes.attributes"
+upstream = "RemoveQuotes::apply($buffer) removes safe double quotes on 9 targeted attributes while preserving spaces and framework bindings"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html.remove_quotes.html5_safety"
+upstream = "RemoveQuotes HTML5 unquoted attribute value validation"
+status = "planned"
+core = false
+
+[[ability]]
+id = "html.collapse_whitespace"
+upstream = "CollapseWhitespace::apply($buffer) checks for HTML document, removes comments, collapses whitespace, and preserves > < spacing"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html.collapse_whitespace.preserve_tags"
+upstream = "CollapseWhitespace preserves whitespace inside <pre>, <code>, <textarea>, and Livewire/Alpine attributes"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html.collapse_whitespace.rawtext_safety"
+upstream = "CollapseWhitespace preserves <script>, <style>, <xmp>, <plaintext>, and attribute whitespace with a single-pass scanner"
+status = "planned"
+core = false
+
+[[ability]]
+id = "html.defer_javascript"
+upstream = "DeferJavascript::apply($buffer) adds defer to external <script src>, respects defer and data-pagespeed-no-defer, and skips inline scripts"
+status = "planned"
+core = true
+
+[[ability]]
+id = "html.defer_javascript.tag_scope"
+upstream = "DeferJavascript scoped to real <script> start tags with exact src attribute and clean single-space formatting"
+status = "planned"
+core = false
+
+[[ability]]
+id = "specs.void_elements"
+upstream = "HtmlSpecs::voidElements() returns the 14 lowercase HTML5 void elements"
+status = "planned"
+core = false
+
+[[ability]]
+id = "util.format_bytes"
+upstream = "FormatsBytes::formatBytes($bytes) formats byte sizes in B/KB/MB/GB/TB"
+status = "planned"
+core = false
+
+[[ability]]
+id = "config.enable"
+upstream = "config('laravel-page-speed.enable') / LARAVEL_PAGE_SPEED_ENABLE (default true)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "config.skip"
+upstream = "config('laravel-page-speed.skip') default 35 patterns and wildcard path matching"
+status = "planned"
+core = true
+
+[[ability]]
+id = "middleware.response_guards"
+upstream = "PageSpeed::shouldProcessPageSpeed() and HTML Content-Type check (skip streamed, binary, and non-HTML)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "middleware.size_limit_and_streaming"
+upstream = "Bounded response body reading (max_response_bytes) with frame replay and zero stream buffering"
+status = "planned"
+core = true
+
+[[ability]]
+id = "middleware.debug_metrics"
+upstream = "PageSpeed::logPerformanceMetrics() debug logging when app.debug is enabled"
+status = "planned"
+core = false
+
+[[ability]]
+id = "provider.register"
+upstream = "ServiceProvider registers package configuration defaults"
+status = "planned"
+core = true
+
+[[ability]]
+id = "provider.publish_config"
+upstream = "ServiceProvider::boot() publishes config/laravel-page-speed.php via vendor:publish"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.minify_json"
+upstream = "MinifyJson compacts JSON responses and leaves invalid JSON untouched"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.etag"
+upstream = "ApiETag generates MD5/SHA1/SHA256 ETags, returns 304 on If-None-Match, and sets Cache-Control"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.security_headers"
+upstream = "ApiSecurityHeaders sets 7 protective API headers including HTTPS-only HSTS without overriding existing headers"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.compression"
+upstream = "ApiResponseCompression compresses large API responses with gzip, sets Vary, and supports metrics and skip-error options"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.compression.brotli"
+upstream = "ApiResponseCompression optional PHP brotli_compress extension"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.performance_headers"
+upstream = "ApiPerformanceHeaders adds X-Response-Time, X-Request-ID, and slow request X-Performance-Warning"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.performance_headers.runtime_metrics"
+upstream = "ApiPerformanceHeaders PHP memory_get_peak_usage() and DB::enableQueryLog() headers"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.response_cache"
+upstream = "ApiResponseCache caches GET API responses with TTL, dynamic path tagging with ID normalization, vary headers, and mutation invalidation"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.response_cache.backend_and_route_rules"
+upstream = "ApiResponseCache external Laravel cache store selection (store/redis) and per-route TTL/tag maps"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.circuit_breaker"
+upstream = "ApiCircuitBreaker closed/open/half-open state machine with failure/slow thresholds, scope (endpoint/route/path), and 503 fallback"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.health_check"
+upstream = "ApiHealthCheck serves cached JSON health reports at the configured endpoint with 200/503 status"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.health_check.php_probes"
+upstream = "ApiHealthCheck PHP probe config toggles, latency thresholds, and runtime fields (memory_limit, PHP_VERSION, Laravel version, DB/Cache/Queue/Disk probes)"
+status = "planned"
+core = false
