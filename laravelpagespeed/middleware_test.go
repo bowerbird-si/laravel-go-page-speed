@@ -35,7 +35,7 @@ const sampleHTML = `<!DOCTYPE html>
 <title>Demo</title>
 </head>
 <body>
-<div style="color: red;"><a href="https://example.com/a">Link</a></div>
+<div style="color: red;"><a href="http://example.com/a">Link</a><a href="https://secure.example.com/b">Secure</a></div>
 <form method="get"><input type="text" disabled="true"/></form>
 <script src="https://cdn.example.com/app.js"></script>
 </body>
@@ -77,7 +77,16 @@ func TestPackageRegistersConfigDefaultsAndEnableFlagControlsProcessing(t *testin
 	client := webtest.New(t, app)
 	res := client.Get("/page").AssertOK()
 	if !strings.Contains(res.Body, `href="//example.com/a"`) {
-		t.Fatalf("expected trimmed URL, got:\n%s", res.Body)
+		t.Fatalf("expected http:// URL trimmed, got:\n%s", res.Body)
+	}
+	// On plain HTTP requests, explicit https:// URLs must NOT be downgraded.
+	if !strings.Contains(res.Body, `href="https://secure.example.com/b"`) {
+		t.Fatalf("HTTP request must preserve explicit https:// URL, got:\n%s", res.Body)
+	}
+	// On HTTPS requests, explicit https:// URLs may be trimmed cleanly.
+	resHTTPS := client.Get("https://app.example.test/page").AssertOK()
+	if !strings.Contains(resHTTPS.Body, `href="//secure.example.com/b"`) {
+		t.Fatalf("HTTPS request should trim https:// URL, got:\n%s", resHTTPS.Body)
 	}
 
 	// Disabled via LARAVEL_PAGE_SPEED_ENABLE=false.
@@ -128,6 +137,11 @@ func TestAllEightHTMLMiddlewaresAndPipelineWorkEndToEnd(t *testing.T) {
 					return web.HTML(sampleHTML)
 				})
 
+				full := pagespeed.FullPipeline()
+				route.Middleware(laravelpagespeed.PageSpeedPipeline{Pipeline: &full}).Get("/full-pipeline", func(_ *web.Request) *web.Response {
+					return web.HTML(sampleHTML)
+				})
+
 				route.Middleware(laravelpagespeed.PageSpeedPipeline{}).Get("/pipeline", func(_ *web.Request) *web.Response {
 					return web.HTML(sampleHTML)
 				})
@@ -136,7 +150,8 @@ func TestAllEightHTMLMiddlewaresAndPipelineWorkEndToEnd(t *testing.T) {
 	})
 
 	client := webtest.New(t, app)
-	for _, path := range []string{"/chained", "/pipeline"} {
+	// Chained (all 8) and FullPipeline over HTTPS hoist inline CSS and trim https:// URLs.
+	for _, path := range []string{"https://app.example.test/chained", "https://app.example.test/full-pipeline"} {
 		body := client.Get(path).AssertOK().Body
 		for _, want := range []string{
 			`<style>.page_speed_1{ color: red; }</style>`,
@@ -150,6 +165,21 @@ func TestAllEightHTMLMiddlewaresAndPipelineWorkEndToEnd(t *testing.T) {
 		}
 		if strings.Contains(body, "<!-- head comment -->") {
 			t.Fatalf("%s did not strip comment:\n%s", path, body)
+		}
+	}
+
+	// Default PageSpeedPipeline keeps inline style attributes (cascade-safe) and preserves https:// on HTTP.
+	defBody := client.Get("/pipeline").AssertOK().Body
+	for _, want := range []string{
+		`style="color: red;"`,
+		`<link rel="dns-prefetch" href="//example.com">`,
+		`<form><input type=text disabled></form>`,
+		`href="//example.com/a"`,
+		`href="https://secure.example.com/b"`,
+		`src=https://cdn.example.com/app.js defer></script>`,
+	} {
+		if !strings.Contains(defBody, want) {
+			t.Fatalf("/pipeline missing %q in:\n%s", want, defBody)
 		}
 	}
 }
@@ -174,8 +204,21 @@ func TestSkipsRoutesNonHTMLStreamsFilesDownloadsOptOutAndOversized(t *testing.T)
 				route.Middleware(mw).Get("/files/report.pdf", func(_ *web.Request) *web.Response {
 					return web.HTML(sampleHTML)
 				})
+				// JSON body contains actual <a href="http://..."> markup so removing
+				// the HTML Content-Type eligibility guard would mutate it and fail.
 				route.Middleware(mw).Get("/json", func(_ *web.Request) *web.Response {
-					return web.JSON(map[string]string{"url": "https://example.com"})
+					return web.JSON(map[string]string{"html": `<a href="http://example.com/x">x</a>`})
+				})
+				route.Middleware(mw).Get("/nil-html", func(_ *web.Request) *web.Response {
+					return &web.Response{
+						Status: http.StatusOK,
+						Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}},
+						Body:   nil,
+					}
+				})
+				customSmallPipe := pagespeed.DefaultPipeline().WithLimits(pagespeed.NewLimits(32))
+				route.Middleware(laravelpagespeed.PageSpeedPipeline{Pipeline: &customSmallPipe}).Get("/pipeline-small-limit", func(_ *web.Request) *web.Response {
+					return web.HTML(`<!DOCTYPE html><html><head><!-- comment --></head><body><p>Hello world</p></body></html>`)
 				})
 				route.Middleware(mw).Get("/download", func(_ *web.Request) *web.Response {
 					return web.Download(tmpFile, "page.html")
@@ -252,14 +295,74 @@ func TestSkipsRoutesNonHTMLStreamsFilesDownloadsOptOutAndOversized(t *testing.T)
 	}
 
 	jsonBody := client.Get("/json").AssertOK().Body
-	if !strings.Contains(jsonBody, "https://example.com") {
-		t.Fatalf("JSON URL was unexpectedly modified: %s", jsonBody)
+	if !strings.Contains(jsonBody, `http://example.com/x`) {
+		t.Fatalf("JSON markup was unexpectedly modified: %s", jsonBody)
 	}
+
+	// Verify nil-body HTML response stays nil directly through middleware.
+	reqNil := web.NewRequest(newHTTPRequest(http.MethodGet, "/nil-html"))
+	resNil := (laravelpagespeed.TrimURLs{}).Handle(reqNil, func(_ *web.Request) *web.Response {
+		return &web.Response{
+			Status: http.StatusOK,
+			Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}},
+			Body:   nil,
+		}
+	})
+	if resNil.Body != nil {
+		t.Fatalf("nil-body HTML response must stay nil, got %q", string(resNil.Body))
+	}
+
+	// Custom Pipeline.WithLimits(32) must be respected by PageSpeedPipeline even when Config.MaxResponseBytes is 2 MiB.
+	smallPipeBody := client.Get("/pipeline-small-limit").AssertOK().Body
+	if !strings.Contains(smallPipeBody, "<!-- comment -->") {
+		t.Fatalf("custom Pipeline.WithLimits was ignored: %s", smallPipeBody)
+	}
+
+	// Adapter MaxResponseBytes must short-circuit before running transforms (verified via zero debug metrics logs).
+	captureOversize := &captureLogHandler{}
+	appOversize := newTestApp(t, laravel.Options{
+		Env: config.NewEnv(map[string]string{
+			"APP_ENV":   "local",
+			"APP_DEBUG": "true",
+			"APP_KEY":   "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		}),
+		Logger: slog.New(captureOversize),
+		Packages: []laravel.Package{laravelpagespeed.New(func(cfg *laravelpagespeed.Config) {
+			cfg.MaxResponseBytes = 32
+			cfg.Logger = slog.New(captureOversize)
+		})},
+		Routes: laravel.Routes{
+			Bare: func(route *routing.Router, _ *config.Config) {
+				route.Middleware(laravelpagespeed.TrimURLs{}).Get("/big", func(_ *web.Request) *web.Response {
+					return web.HTML(sampleHTML)
+				})
+			},
+		},
+	})
+	if body := webtest.New(t, appOversize).Get("/big").AssertOK().Body; body != sampleHTML {
+		t.Fatalf("oversized response was modified")
+	}
+	captureOversize.mu.Lock()
+	for _, msg := range captureOversize.records {
+		if strings.Contains(msg, "LaravelPageSpeed") {
+			captureOversize.mu.Unlock()
+			t.Fatalf("adapter MaxResponseBytes should skip before transform logging, got: %v", captureOversize.records)
+		}
+	}
+	captureOversize.mu.Unlock()
 
 	lenRes := client.Get("/with-length").AssertOK()
 	if got := lenRes.Header.Get("Content-Length"); got != strconv.Itoa(len(lenRes.Body)) {
 		t.Fatalf("Content-Length=%q, want %d", got, len(lenRes.Body))
 	}
+}
+
+func newHTTPRequest(method, target string) *http.Request {
+	req, err := http.NewRequest(method, target, nil)
+	if err != nil {
+		panic(err)
+	}
+	return req
 }
 
 type captureLogHandler struct {
@@ -680,7 +783,8 @@ func TestAPIGuardsETagPolicyCircuitRouteScopeSlowPerfAndCSP(t *testing.T) {
 				route.Middleware(laravelpagespeed.APICircuitBreaker{}).Get("/api/named-fail", func(_ *web.Request) *web.Response {
 					return web.JSON(map[string]bool{"err": true}).WithStatus(http.StatusInternalServerError)
 				}).Name("orders.show")
-				route.Middleware(laravelpagespeed.PageSpeedPipeline{}).Get("/csp-style-split", func(_ *web.Request) *web.Response {
+				fullPipe := pagespeed.FullPipeline()
+				route.Middleware(laravelpagespeed.PageSpeedPipeline{Pipeline: &fullPipe}).Get("/csp-style-split", func(_ *web.Request) *web.Response {
 					return web.HTML(`<!DOCTYPE html><html><head></head><body><div style="color: red;">A</div></body></html>`).
 						WithHeader("Content-Security-Policy", "style-src-attr 'none'; style-src-elem 'unsafe-inline'")
 				})
@@ -736,5 +840,232 @@ func TestAPIGuardsETagPolicyCircuitRouteScopeSlowPerfAndCSP(t *testing.T) {
 	cspMeta := client.Get("/csp-meta-hash").AssertOK().Body
 	if !strings.Contains(cspMeta, `<!-- keep -->`) || !strings.Contains(cspMeta, `// keep`) {
 		t.Fatalf("meta CSP hash must skip HTML optimization: %s", cspMeta)
+	}
+}
+
+func TestCompressionVaryPreservationMultiAcceptEncodingAndIdentityAuth(t *testing.T) {
+	var hits atomic.Int64
+	app := newTestApp(t, laravel.Options{
+		Packages: []laravel.Package{
+			laravelpagespeed.New(func(cfg *laravelpagespeed.Config) {
+				cfg.APICacheEnabled = true
+				cfg.APICacheVaryHeaders = []string{"Accept-Language", "X-Tenant", "Accept-Encoding"}
+			}),
+		},
+		Routes: laravel.Routes{
+			Bare: func(route *routing.Router, _ *config.Config) {
+				// Separate Vary header lines must all survive compression followed by caching.
+				route.Middleware(laravelpagespeed.APIResponseCache{}, laravelpagespeed.APIResponseCompression{}).
+					Get("/api/multi-vary", func(r *web.Request) *web.Response {
+						n := hits.Add(1)
+						items := make([]map[string]any, 40)
+						for i := range 40 {
+							items[i] = map[string]any{"n": n, "tenant": r.Header.Get("X-Tenant"), "pad": "compressible-text-value"}
+						}
+						res := web.JSON(items)
+						res.Header.Add("Vary", "Accept-Language")
+						res.Header.Add("Vary", "X-Tenant")
+						return res
+					})
+
+				// Identified user without Cookie/Authorization header must bypass shared cache and compression.
+				injectUser := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+					r = r.WithContext(laravelpagespeed.WithCacheUserID(r, "mtls-alice"))
+					return next(r)
+				})
+				route.Middleware(injectUser, laravelpagespeed.APIResponseCache{}, laravelpagespeed.APIResponseCompression{}).
+					Get("/api/mtls-user", func(_ *web.Request) *web.Response {
+						n := hits.Add(1)
+						items := make([]map[string]any, 40)
+						for i := range 40 {
+							items[i] = map[string]any{"n": n, "secret": "compressible-user-secret"}
+						}
+						return web.JSON(items)
+					})
+			},
+		},
+	})
+
+	// 1. Separate Vary lines preserved across compression and cache; tenant A and tenant B stay isolated.
+	client := webtest.New(t, app)
+	resA := client.WithHeader("Accept-Encoding", "gzip").WithHeader("Accept-Language", "en").WithHeader("X-Tenant", "alpha").Get("/api/multi-vary").AssertOK()
+	if resA.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip, got %q", resA.Header.Get("Content-Encoding"))
+	}
+	varyAll := strings.Join(resA.Header.Values("Vary"), ", ")
+	for _, field := range []string{"Accept-Language", "X-Tenant", "Accept-Encoding"} {
+		if !strings.Contains(varyAll, field) {
+			t.Fatalf("missing Vary field %q in %q", field, varyAll)
+		}
+	}
+	resB := client.WithHeader("Accept-Encoding", "gzip").WithHeader("Accept-Language", "en").WithHeader("X-Tenant", "beta").Get("/api/multi-vary").AssertOK()
+	if resB.Header.Get("X-Cache-Status") != "MISS" || resB.Body == resA.Body {
+		t.Fatalf("tenant B must not receive tenant A cached response")
+	}
+
+	// 2. Separate Accept-Encoding fields (`*` and `gzip;q=0`) must negotiate identity AND emit Vary: Accept-Encoding.
+	reqMultiAE := web.NewRequest(newHTTPRequest(http.MethodGet, "/api/multi-vary"))
+	reqMultiAE.Header.Add("Accept-Encoding", "*")
+	reqMultiAE.Header.Add("Accept-Encoding", "gzip;q=0")
+	compRes := (laravelpagespeed.APIResponseCompression{}).Handle(reqMultiAE, func(_ *web.Request) *web.Response {
+		return web.JSON(strings.Repeat("compressible ", 200))
+	})
+	if compRes.Header.Get("Content-Encoding") != "" {
+		t.Fatalf("separate gzip;q=0 must reject gzip, got %q", compRes.Header.Get("Content-Encoding"))
+	}
+	if !strings.Contains(strings.Join(compRes.Header.Values("Vary"), ", "), "Accept-Encoding") {
+		t.Fatalf("identity variant must include Vary: Accept-Encoding, got %v", compRes.Header.Values("Vary"))
+	}
+
+	// 3. Verified user identity without Cookie/Authorization bypasses both shared cache and compression.
+	m1 := client.WithHeader("Accept-Encoding", "gzip").Get("/api/mtls-user").AssertOK()
+	m2 := client.WithHeader("Accept-Encoding", "gzip").Get("/api/mtls-user").AssertOK()
+	if m1.Header.Get("X-Cache-Status") != "" || m1.Body == m2.Body {
+		t.Fatalf("authenticated identity must bypass shared guest cache")
+	}
+	if m1.Header.Get("Content-Encoding") != "" {
+		t.Fatalf("authenticated identity without Cache-Control: public must skip compression")
+	}
+}
+
+func TestCacheFreshnessRFC9111AndNonCanonicalHeadersAndSlowCircuit(t *testing.T) {
+	now := time.Date(2026, 12, 12, 20, 0, 0, 0, time.UTC)
+	cache := pagespeed.NewResponseCache(32).WithClock(func() time.Time { return now })
+
+	cfg := laravelpagespeed.DefaultConfig()
+	cfg.APICacheEnabled = true
+	cfg.APICacheTTL = 300
+	mw := laravelpagespeed.APIResponseCache{Cache: cache, Config: &cfg}
+
+	// 1. max-age=60 with Age: 59 -> only 1s remaining; immediate hit reports Age: 59; after 2s -> MISS.
+	calls := 0
+	runGet := func(path string, fn func() *web.Response) *web.Response {
+		req := web.NewRequest(newHTTPRequest(http.MethodGet, path))
+		return mw.Handle(req, func(_ *web.Request) *web.Response {
+			calls++
+			return fn()
+		})
+	}
+	r1 := runGet("/api/age-test", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header.Set("Cache-Control", "public, max-age=60")
+		res.Header.Set("Age", "59")
+		return res
+	})
+	if r1.Header.Get("X-Cache-Status") != "MISS" {
+		t.Fatalf("expected MISS, got %q", r1.Header.Get("X-Cache-Status"))
+	}
+	r2 := runGet("/api/age-test", func() *web.Response { return web.JSON(map[string]int{"v": 999}) })
+	if r2.Header.Get("X-Cache-Status") != "HIT" || r2.Header.Get("Age") != "59" {
+		t.Fatalf("expected HIT with cumulative Age 59, got status=%q age=%q", r2.Header.Get("X-Cache-Status"), r2.Header.Get("Age"))
+	}
+	now = now.Add(2 * time.Second)
+	r3 := runGet("/api/age-test", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header.Set("Cache-Control", "public, max-age=60")
+		return res
+	})
+	if r3.Header.Get("X-Cache-Status") != "MISS" || string(r3.Body) == string(r1.Body) {
+		t.Fatalf("expected MISS after remaining freshness expired, got status=%q body=%q", r3.Header.Get("X-Cache-Status"), string(r3.Body))
+	}
+
+	// 2. Already expired Age (Age: 60, max-age=60) and invalid/past Expires must not be cached.
+	rExpAge := runGet("/api/expired-age", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header.Set("Cache-Control", "public, max-age=60")
+		res.Header.Set("Age", "60")
+		return res
+	})
+	if rExpAge.Header.Get("X-Cache-Status") != "" {
+		t.Fatalf("already-expired Age response must not be cached")
+	}
+	rExpPast := runGet("/api/expired-date", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header.Set("Expires", now.Add(-time.Minute).Format(http.TimeFormat))
+		return res
+	})
+	if rExpPast.Header.Get("X-Cache-Status") != "" {
+		t.Fatalf("past Expires response must not be cached")
+	}
+	rExpZero := runGet("/api/expired-zero", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header.Set("Expires", "0")
+		return res
+	})
+	if rExpZero.Header.Get("X-Cache-Status") != "" {
+		t.Fatalf("Expires: 0 must be treated as already expired")
+	}
+
+	// 3. Noncanonical lowercase and mixed-case duplicate response headers must never bypass guards.
+	rLowerNoStore := runGet("/api/lower-nostore", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header["cache-control"] = []string{"no-store"}
+		return res
+	})
+	if rLowerNoStore.Header.Get("X-Cache-Status") != "" {
+		t.Fatalf("lowercase cache-control: no-store must not be cached")
+	}
+	rMixedCC := runGet("/api/mixed-cc", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header["Cache-Control"] = []string{"public, max-age=60"}
+		res.Header["cache-control"] = []string{"private"}
+		return res
+	})
+	if rMixedCC.Header.Get("X-Cache-Status") != "" {
+		t.Fatalf("mixed-case duplicate cache-control: private must not be cached in shared cache")
+	}
+	rLowerCookie := runGet("/api/lower-cookie", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header["set-cookie"] = []string{"sid=secret"}
+		return res
+	})
+	if rLowerCookie.Header.Get("X-Cache-Status") != "" {
+		t.Fatalf("lowercase set-cookie must not be cached")
+	}
+	rLowerVary := runGet("/api/lower-vary", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header["vary"] = []string{"X-Uncovered"}
+		return res
+	})
+	if rLowerVary.Header.Get("X-Cache-Status") != "" {
+		t.Fatalf("lowercase uncovered vary must not be cached")
+	}
+	rLowerConn := runGet("/api/lower-conn", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header["connection"] = []string{"x-hop-secret"}
+		res.Header["X-Hop-Secret"] = []string{"internal"}
+		return res
+	})
+	if rLowerConn.Header.Get("X-Cache-Status") != "MISS" {
+		t.Fatalf("expected MISS for /api/lower-conn")
+	}
+	rLowerConnHit := runGet("/api/lower-conn", func() *web.Response { return web.JSON(map[string]int{"v": 999}) })
+	if rLowerConnHit.Header.Get("X-Cache-Status") != "HIT" || rLowerConnHit.Header.Get("X-Hop-Secret") != "" {
+		t.Fatalf("lowercase connection-nominated header leaked on HIT: %v", rLowerConnHit.Header)
+	}
+
+	// 4. Circuit breaker latency-only failure detection (200 OK slower than SlowThreshold opens circuit).
+	cbCfg := pagespeed.DefaultCircuitBreakerConfig()
+	cbCfg.Enabled = true
+	cbCfg.FailureThreshold = 1
+	cbCfg.SlowThreshold = 5 * time.Millisecond
+	cbCfg.Timeout = 30 * time.Second
+	cbMW := laravelpagespeed.APICircuitBreaker{Breaker: pagespeed.NewCircuitBreaker(cbCfg)}
+
+	reqSlow := web.NewRequest(newHTTPRequest(http.MethodGet, "/api/slow-ok"))
+	slowRes1 := cbMW.Handle(reqSlow, func(_ *web.Request) *web.Response {
+		time.Sleep(15 * time.Millisecond)
+		return web.JSON(map[string]bool{"ok": true})
+	})
+	if slowRes1.Status != http.StatusOK {
+		t.Fatalf("expected 200 on first slow call, got %d", slowRes1.Status)
+	}
+	slowRes2 := cbMW.Handle(reqSlow, func(_ *web.Request) *web.Response {
+		t.Fatal("open slow circuit must not invoke handler")
+		return web.JSON(map[string]bool{"ok": true})
+	})
+	if slowRes2.Status != http.StatusServiceUnavailable || slowRes2.Header.Get("X-Circuit-Breaker-State") != "open" {
+		t.Fatalf("expected slow latency failure to open circuit, got status=%d state=%q",
+			slowRes2.Status, slowRes2.Header.Get("X-Circuit-Breaker-State"))
 	}
 }

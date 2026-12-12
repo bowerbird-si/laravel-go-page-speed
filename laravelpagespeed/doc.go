@@ -10,8 +10,10 @@
 // Streamed responses (web.Stream, web.StreamJSON, web.Events, web.StreamEvents),
 // files (web.File), downloads (web.Download, web.Attachment, web.StreamDownload),
 // proxies (web.Proxy), and wrapped standard handlers (web.WrapHandler) carry
-// nil res.Body in go.laravel.com/web and pass through every middleware
-// untouched without buffering.
+// nil res.Body in go.laravel.com/web. Every body-processing middleware (all HTML
+// middlewares, MinifyJSON, APIETag, APIResponseCompression, and APIResponseCache)
+// skips nil bodies without buffering; header-only middlewares (APISecurityHeaders
+// and APIPerformanceHeaders) inspect and add headers without reading bodies.
 //
 // Community package, not affiliated with Laravel.
 //

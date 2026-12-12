@@ -103,8 +103,12 @@ func GenerateDynamicTags(path string, cfg DynamicTaggingConfig) []string {
 		ignored[strings.ToLower(strings.TrimSpace(seg))] = struct{}{}
 	}
 
+	maxDepth := cfg.MaxDepth
+	if maxDepth <= 0 {
+		maxDepth = 5
+	}
 	rawParts := strings.Split(strings.Trim(path, "/"), "/")
-	segments := make([]string, 0, len(rawParts))
+	segments := make([]string, 0, min(len(rawParts), maxDepth))
 	for _, part := range rawParts {
 		if part == "" {
 			continue
@@ -114,7 +118,7 @@ func GenerateDynamicTags(path string, cfg DynamicTaggingConfig) []string {
 			continue
 		}
 		segments = append(segments, lower)
-		if cfg.MaxDepth > 0 && len(segments) >= cfg.MaxDepth {
+		if len(segments) >= maxDepth {
 			break
 		}
 	}
@@ -262,16 +266,16 @@ func BuildCacheKey(scheme, host, origin, requestURI, userID string, hasUser bool
 	}
 
 	for _, name := range varyHeaders {
-		canon := http.CanonicalHeaderKey(strings.TrimSpace(name))
-		if canon == "" {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
 			continue
 		}
-		vals, present := reqHeaders[canon]
+		vals, present := collectHeaderValuesFold(reqHeaders, trimmed)
 		if !present {
-			writeField("vary-absent", strings.ToLower(canon))
+			writeField("vary-absent", strings.ToLower(trimmed))
 			continue
 		}
-		writeField("vary-name", strings.ToLower(canon))
+		writeField("vary-name", strings.ToLower(trimmed))
 		b.WriteString("count=")
 		b.WriteString(strconv.Itoa(len(vals)))
 		b.WriteByte(';')
@@ -299,28 +303,58 @@ var staticHopByHopHeaders = [...]string{
 	"X-Cache-Status",
 }
 
+func collectHeaderValuesFold(h http.Header, target string) ([]string, bool) {
+	if len(h) == 0 {
+		return nil, false
+	}
+	var keys []string
+	for k := range h {
+		if equalASCIIFold(k, target) {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, false
+	}
+	slices.Sort(keys)
+	var vals []string
+	for _, k := range keys {
+		vals = append(vals, h[k]...)
+	}
+	return vals, true
+}
+
 // StripHopByHopHeaders returns a deep copy of src with standard RFC 9110
-// hop-by-hop headers, any header names nominated by Connection, Set-Cookie,
-// Age, and X-Cache-Status removed so cached responses replay cleanly.
+// hop-by-hop headers, any header names nominated by Connection (matched
+// case-insensitively even on noncanonical map keys), Set-Cookie, Age, and
+// X-Cache-Status removed so cached responses replay cleanly.
 func StripHopByHopHeaders(src http.Header) http.Header {
 	dst := make(http.Header, len(src))
 	nominated := make(map[string]struct{})
-	for _, connVal := range src.Values("Connection") {
-		for token := range strings.SplitSeq(connVal, ",") {
-			if t := strings.TrimSpace(token); t != "" {
-				nominated[http.CanonicalHeaderKey(t)] = struct{}{}
+	if connVals, ok := collectHeaderValuesFold(src, "Connection"); ok {
+		for _, connVal := range connVals {
+			for token := range strings.SplitSeq(connVal, ",") {
+				if t := strings.TrimSpace(token); t != "" {
+					nominated[strings.ToLower(t)] = struct{}{}
+				}
 			}
 		}
 	}
-	for name, values := range src {
+	// Iterate in sorted key order so merging mixed-case duplicate map keys is deterministic.
+	keys := make([]string, 0, len(src))
+	for k := range src {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, name := range keys {
+		if _, skip := nominated[strings.ToLower(name)]; skip {
+			continue
+		}
+		if isStaticHopByHop(name) {
+			continue
+		}
 		canon := http.CanonicalHeaderKey(name)
-		if _, skip := nominated[canon]; skip {
-			continue
-		}
-		if isStaticHopByHop(canon) {
-			continue
-		}
-		dst[canon] = slices.Clone(values)
+		dst[canon] = append(dst[canon], src[name]...)
 	}
 	return dst
 }
@@ -342,6 +376,8 @@ type CachedResponse struct {
 	Status int
 	// Header holds the replayable response headers (hop-by-hop stripped).
 	Header http.Header
+	// InitialAge is the response's upstream age at insertion time per RFC 9111 §4.2.3.
+	InitialAge time.Duration
 	// CachedAt is the timestamp when the entry was stored.
 	CachedAt time.Time
 	// ExpiresAt is the timestamp when the entry expires.
@@ -355,11 +391,12 @@ func (c CachedResponse) Clone() CachedResponse {
 		hdr[k] = slices.Clone(v)
 	}
 	return CachedResponse{
-		Body:      slices.Clone(c.Body),
-		Status:    c.Status,
-		Header:    hdr,
-		CachedAt:  c.CachedAt,
-		ExpiresAt: c.ExpiresAt,
+		Body:       slices.Clone(c.Body),
+		Status:     c.Status,
+		Header:     hdr,
+		InitialAge: c.InitialAge,
+		CachedAt:   c.CachedAt,
+		ExpiresAt:  c.ExpiresAt,
 	}
 }
 
@@ -571,14 +608,27 @@ func (c *ResponseCache) TagIndexLen() int {
 	return len(c.tagIndex)
 }
 
-// AgeSeconds returns the non-negative RFC 9111 Age value in seconds for cached.
+// Now returns the current time according to the cache's configured clock.
+func (c *ResponseCache) Now() time.Time {
+	c.mu.Lock()
+	fn := c.now
+	c.mu.Unlock()
+	return fn()
+}
+
+// AgeSeconds returns the non-negative cumulative RFC 9111 Age value in seconds
+// for cached (upstream InitialAge plus resident time).
 func (c *ResponseCache) AgeSeconds(cached CachedResponse) int64 {
 	c.mu.Lock()
 	now := c.now()
 	c.mu.Unlock()
-	age := int64(now.Sub(cached.CachedAt).Seconds())
-	if age < 0 {
-		return 0
+	resident := now.Sub(cached.CachedAt)
+	if resident < 0 {
+		resident = 0
 	}
-	return age
+	initial := cached.InitialAge
+	if initial < 0 {
+		initial = 0
+	}
+	return int64((initial + resident) / time.Second)
 }

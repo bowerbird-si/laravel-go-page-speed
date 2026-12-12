@@ -6,6 +6,7 @@ package pagespeed
 import (
 	"bytes"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -64,17 +65,30 @@ func RemoveCommentsWithLimits(input string, limits Limits) (string, error) {
 	var out bytes.Buffer
 	out.Grow(len(input))
 	lastScriptIsJS := true
+	foreignDepth := 0
 
 	for idx, tok := range tokens {
 		switch tok.kind {
 		case tokenStartTag:
-			if equalASCIIFold(input[tok.nameStart:tok.nameEnd], "script") {
+			tagName := input[tok.nameStart:tok.nameEnd]
+			if isForeignRoot(tagName) && !tok.selfClosing {
+				foreignDepth++
+			}
+			if equalASCIIFold(tagName, "script") {
 				lastScriptIsJS = isJavaScriptScriptTag(input, tok.attrs)
 			}
 			out.WriteString(input[tok.start:tok.end])
 
+		case tokenEndTag:
+			if isForeignRoot(input[tok.nameStart:tok.nameEnd]) && foreignDepth > 0 {
+				foreignDepth--
+			}
+			out.WriteString(input[tok.start:tok.end])
+
 		case tokenComment:
-			if tok.isConditional {
+			// Never strip comments inside foreign <svg>/<math> subtrees where HTML5
+			// allows CDATA sections and comment-like text can be literal CDATA bytes.
+			if tok.isConditional || foreignDepth > 0 {
 				out.WriteString(input[tok.start:tok.end])
 				continue
 			}
@@ -129,6 +143,9 @@ func commentRemovalWouldCreateMarkup(left, right []byte) bool {
 		return true
 	}
 	if l0 == '&' && (isASCIIAlnum(r0) || r0 == '#') {
+		return true
+	}
+	if spliceCreatesCloseTag(left, right, "]]>") {
 		return true
 	}
 	return false
@@ -468,14 +485,20 @@ func stripJSComments(js string) string {
 					out.WriteString(js[commentStart:])
 					break
 				}
+				commentText := js[commentStart:i]
+				// Preserve comments containing HTML5 script-data escape-state tokens
+				// so browser HTML tokenization boundaries never shift.
+				if containsScriptEscapeToken(commentText) {
+					out.WriteString(commentText)
+					continue
+				}
 				rest := []byte(js[i:])
 				if hadLineTerm {
 					if !endsWithJSLineTerminator(out.Bytes()) && jsLineTerminatorLen(js[i:]) == 0 {
 						out.WriteByte('\n')
 					}
 				} else if needsJSSeparator(out.Bytes(), rest) ||
-					spliceCreatesCloseTag(out.Bytes(), rest, "</script") ||
-					spliceCreatesHTMLCommentInScript(out.Bytes(), rest) {
+					spliceCreatesScriptStateToken(out.Bytes(), rest) {
 					out.WriteByte(' ')
 				}
 				continue
@@ -483,14 +506,24 @@ func stripJSComments(js string) string {
 
 			// Single-line comment // ...
 			if c == '/' && i+1 < n && js[i+1] == '/' {
+				commentStart := i
 				i += 2
 				for i < n && jsLineTerminatorLen(js[i:]) == 0 {
 					i++
 				}
+				commentText := js[commentStart:i]
+				if containsScriptEscapeToken(commentText) {
+					out.WriteString(commentText)
+					if lt := jsLineTerminatorLen(js[i:]); lt > 0 {
+						out.WriteString(js[i : i+lt])
+						i += lt
+					}
+					continue
+				}
 				if lt := jsLineTerminatorLen(js[i:]); lt > 0 {
 					out.WriteString(js[i : i+lt])
 					i += lt
-				} else if spliceCreatesCloseTag(out.Bytes(), []byte(js[i:]), "</script") {
+				} else if spliceCreatesScriptStateToken(out.Bytes(), []byte(js[i:])) {
 					out.WriteByte(' ')
 				}
 				continue
@@ -577,23 +610,52 @@ func isJSIdentPart(b byte) bool {
 	return isASCIIAlnum(b) || b == '_' || b == '$'
 }
 
+func isJSIdentRune(r rune) bool {
+	if r < utf8.RuneSelf {
+		return isJSIdentPart(byte(r)) || r == '\\'
+	}
+	return unicode.IsLetter(r) ||
+		unicode.IsDigit(r) ||
+		unicode.Is(unicode.Mn, r) ||
+		unicode.Is(unicode.Mc, r) ||
+		unicode.Is(unicode.Pc, r) ||
+		r == '\u200C' ||
+		r == '\u200D'
+}
+
 func needsJSSeparator(left, right []byte) bool {
 	if len(left) == 0 || len(right) == 0 {
 		return false
 	}
-	l := left[len(left)-1]
-	r := right[0]
-	if isJSIdentPart(l) && isJSIdentPart(r) {
+	lr, _ := utf8.DecodeLastRune(left)
+	rr, _ := utf8.DecodeRune(right)
+	if isJSIdentRune(lr) && isJSIdentRune(rr) {
 		return true
 	}
+	l := left[len(left)-1]
+	r := right[0]
 	if (l == '+' && r == '+') ||
 		(l == '-' && r == '-') ||
 		(l == '/' && (r == '/' || r == '*')) ||
 		(l == '<' && r == '!') ||
-		(l == '-' && r == '>') {
+		(l == '-' && r == '>') ||
+		(l == '.' && (r == '.' || (r >= '0' && r <= '9'))) {
 		return true
 	}
 	return false
+}
+
+func containsScriptEscapeToken(s string) bool {
+	return containsASCIIFold(s, "<!--") ||
+		containsASCIIFold(s, "-->") ||
+		containsASCIIFold(s, "<script") ||
+		containsASCIIFold(s, "</script")
+}
+
+func spliceCreatesScriptStateToken(left, right []byte) bool {
+	return spliceCreatesCloseTag(left, right, "</script") ||
+		spliceCreatesCloseTag(left, right, "<script") ||
+		spliceCreatesHTMLCommentInScript(left, right)
 }
 
 func spliceCreatesCloseTag(left, right []byte, closeTag string) bool {

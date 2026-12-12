@@ -153,9 +153,10 @@ func TestRemoveCommentsMatchesPHPFixtures(t *testing.T) {
 func TestTrimURLsMatchesPHPFixtures(t *testing.T) {
 	for _, tc := range htmlCasesFor(t, "TrimUrls") {
 		t.Run(tc.ID, func(t *testing.T) {
-			actual, err := pagespeed.TrimURLs(tc.Input)
+			// Use TrimURLsForHTTPS to verify full PHP parity for HTTPS documents.
+			actual, err := pagespeed.TrimURLsForHTTPS(tc.Input)
 			if err != nil {
-				t.Fatalf("TrimURLs error: %v", err)
+				t.Fatalf("TrimURLsForHTTPS error: %v", err)
 			}
 			if actual != tc.Output {
 				t.Fatalf("mismatch:\ngot:  %q\nwant: %q", actual, tc.Output)

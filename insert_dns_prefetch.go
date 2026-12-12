@@ -4,6 +4,7 @@
 package pagespeed
 
 import (
+	"html"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -93,7 +94,7 @@ func InsertDNSPrefetchWithLimits(input string, limits Limits) (string, error) {
 	var injection strings.Builder
 	for _, host := range hosts {
 		injection.WriteString("\n<link rel=\"dns-prefetch\" href=\"//")
-		injection.WriteString(host)
+		injection.WriteString(html.EscapeString(host))
 		injection.WriteString("\">")
 	}
 
@@ -140,21 +141,45 @@ func extractSafeExternalHost(raw string) (string, bool) {
 	if !equalASCIIFold(u.Scheme, "http") && !equalASCIIFold(u.Scheme, "https") {
 		return "", false
 	}
+	// Reject percent-encoded bytes or IPv6 zone identifiers in the authority host.
+	if strings.ContainsRune(u.Host, '%') {
+		return "", false
+	}
 	host := u.Hostname()
-	if host == "" {
+	if host == "" || strings.ContainsRune(host, '%') {
 		return "", false
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
-		if addr.Is6() {
-			return "[" + addr.String() + "]", true
+		if addr.Zone() != "" {
+			return "", false
 		}
-		return addr.String(), true
+		out := addr.String()
+		if !isSafeEmittedIPHost(out) {
+			return "", false
+		}
+		if addr.Is6() {
+			return "[" + out + "]", true
+		}
+		return out, true
 	}
 	lower := strings.ToLower(host)
 	if !isValidDNSName(lower) {
 		return "", false
 	}
 	return lower, true
+}
+
+func isSafeEmittedIPHost(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '.' || c == ':') {
+			return false
+		}
+	}
+	return true
 }
 
 func isValidDNSName(host string) bool {

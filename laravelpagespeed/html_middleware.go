@@ -127,9 +127,11 @@ func (m DeferJavascript) Handle(r *web.Request, next web.Next) *web.Response {
 
 // PageSpeedPipeline runs a composite [pagespeed.Pipeline] in a single
 // middleware pass (defaulting to [pagespeed.DefaultPipeline] when Pipeline is
-// nil).
+// nil). When Pipeline carries custom [pagespeed.Limits], the stricter of the
+// pipeline limit and [Config.MaxResponseBytes] is enforced.
 type PageSpeedPipeline struct {
-	// Pipeline specifies the ordered HTML transforms. When nil, [pagespeed.DefaultPipeline] is used.
+	// Pipeline specifies the ordered HTML transforms and optional custom limits.
+	// When nil, [pagespeed.DefaultPipeline] is used.
 	Pipeline *pagespeed.Pipeline
 	// Config optionally overrides the application's registered [Config].
 	Config *Config
@@ -139,14 +141,17 @@ type PageSpeedPipeline struct {
 // eligible HTML responses.
 func (m PageSpeedPipeline) Handle(r *web.Request, next web.Next) *web.Response {
 	pipeline := pagespeed.DefaultPipeline()
+	var customLimit *pagespeed.Limits
 	if m.Pipeline != nil {
 		pipeline = *m.Pipeline
+		lim := pipeline.Limits()
+		customLimit = &lim
 	}
-	return applyHTMLTransforms(r, next, m.Config, "PageSpeedPipeline", pipeline.Transforms())
+	return applyHTMLTransforms(r, next, m.Config, "PageSpeedPipeline", pipeline.Transforms(), customLimit)
 }
 
 func applySingleHTMLTransform(r *web.Request, next web.Next, override *Config, transform pagespeed.Transform) *web.Response {
-	return applyHTMLTransforms(r, next, override, transform.String(), []pagespeed.Transform{transform})
+	return applyHTMLTransforms(r, next, override, transform.String(), []pagespeed.Transform{transform}, nil)
 }
 
 func applyHTMLTransforms(
@@ -155,6 +160,7 @@ func applyHTMLTransforms(
 	override *Config,
 	middlewareName string,
 	transforms []pagespeed.Transform,
+	customLimit *pagespeed.Limits,
 ) *web.Response {
 	ctx, flag := ensureSkipFlag(r.Context())
 	req := r.WithContext(ctx)
@@ -175,7 +181,12 @@ func applyHTMLTransforms(
 	if res.Body == nil {
 		return res
 	}
-	if len(res.Body) > cfg.MaxResponseBytes {
+
+	effectiveMax := cfg.MaxResponseBytes
+	if customLimit != nil && customLimit.MaxInputBytes >= 0 && customLimit.MaxInputBytes < effectiveMax {
+		effectiveMax = customLimit.MaxInputBytes
+	}
+	if len(res.Body) > effectiveMax {
 		return res
 	}
 
@@ -195,7 +206,7 @@ func applyHTMLTransforms(
 	allowInlineCSS := pagespeed.CSPAllowsInlineCSSHoist(res.Header) &&
 		pagespeed.MetaCSPAllowsInlineCSSHoist(htmlStr)
 
-	limits := cfg.Limits()
+	limits := pagespeed.NewLimits(effectiveMax)
 	current := htmlStr
 	origLen := len(res.Body)
 	ranAny := false
@@ -204,7 +215,17 @@ func applyHTMLTransforms(
 		if t == pagespeed.TransformInlineCSS && !allowInlineCSS {
 			continue
 		}
-		updated, err := t.Apply(current, limits)
+		var (
+			updated string
+			err     error
+		)
+		if t == pagespeed.TransformTrimURLs {
+			updated, err = pagespeed.TrimURLsWithOptions(current, limits, pagespeed.TrimURLsOptions{
+				AllowHTTPS: req.IsSecure(),
+			})
+		} else {
+			updated, err = t.Apply(current, limits)
+		}
 		if err != nil {
 			return res
 		}
@@ -217,7 +238,8 @@ func applyHTMLTransforms(
 	}
 
 	res.Body = []byte(current)
-	if res.Header != nil && res.Header.Get("Content-Length") != "" {
+	if res.Header != nil && hasHeaderFold(res.Header, "Content-Length") {
+		deleteHeaderFold(res.Header, "Content-Length")
 		res.Header.Set("Content-Length", strconv.Itoa(len(res.Body)))
 	}
 

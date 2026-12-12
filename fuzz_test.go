@@ -30,24 +30,46 @@ func FuzzHTMLTransforms(f *testing.F) {
 		if len(input) > 64*1024 {
 			return
 		}
-		_, _ = pagespeed.InlineCSSWithLimits(input, limits)
+		if inlined, err := pagespeed.InlineCSSWithLimits(input, limits); err == nil && inlined != input {
+			// Semantic invariant: generated <style> rules never contain </style or nested braces inside a declaration.
+			if start := strings.Index(inlined, "\n<style>.page_speed_"); start >= 0 {
+				rest := inlined[start+len("\n<style>"):]
+				if body, _, ok := strings.Cut(rest, "</style>\n"); ok {
+					if strings.Count(body, "{") != strings.Count(body, "}") {
+						t.Fatalf("unbalanced braces in generated style block: %q", body)
+					}
+					if strings.Contains(strings.ToLower(body), "</style") {
+						t.Fatalf("closing style tag leaked into generated style block: %q", body)
+					}
+				}
+			}
+		}
 		_, _ = pagespeed.ElideAttributesWithLimits(input, limits)
 		_, _ = pagespeed.InsertDNSPrefetchWithLimits(input, limits)
-		_, _ = pagespeed.RemoveCommentsWithLimits(input, limits)
-		_, _ = pagespeed.TrimURLsWithLimits(input, limits)
+		if noComments, err := pagespeed.RemoveCommentsWithLimits(input, limits); err == nil {
+			// Semantic invariant: removing comments must never introduce extra </script tags.
+			if strings.Count(strings.ToLower(noComments), "</script") > strings.Count(strings.ToLower(input), "</script") {
+				t.Fatalf("RemoveComments introduced new </script: in=%q out=%q", input, noComments)
+			}
+		}
+		if trimmed, err := pagespeed.TrimURLsWithLimits(input, limits); err == nil {
+			// Semantic invariant: default TrimURLs never reduces the count of explicit https:// URLs.
+			if strings.Count(strings.ToLower(trimmed), "https://") < strings.Count(strings.ToLower(input), "https://") {
+				t.Fatalf("default TrimURLs downgraded https:// URL: in=%q out=%q", input, trimmed)
+			}
+		}
 		_, _ = pagespeed.RemoveQuotesWithLimits(input, limits)
 		_, _ = pagespeed.CollapseWhitespaceWithLimits(input, limits)
 		_, _ = pagespeed.DeferJavascriptWithLimits(input, limits)
 		_, _ = pipeline.Run(input)
 
-		// Invariant: newly injected dns-prefetch links never contain unsafe host characters.
+		// Invariant: newly injected dns-prefetch links never contain unsafe host characters or percent-zones.
 		if prefetched, err := pagespeed.InsertDNSPrefetchWithLimits(input, limits); err == nil && prefetched != input {
 			const marker = `<link rel="dns-prefetch" href="//`
-			// Compare only lines that weren't already present verbatim in input.
 			for line := range strings.SplitSeq(prefetched, "\n") {
 				if rest, ok := strings.CutPrefix(line, marker); ok && !strings.Contains(input, marker+rest) {
 					host, _, found := strings.Cut(rest, `">`)
-					if !found || strings.ContainsAny(host, "\"'<> \t\r\n@") {
+					if !found || strings.ContainsAny(host, "\"'<> \t\r\n@%") {
 						t.Fatalf("unsafe dns-prefetch link emitted: %q", line)
 					}
 				}

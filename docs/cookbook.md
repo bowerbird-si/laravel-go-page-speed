@@ -65,7 +65,7 @@ route.Middleware(laravelpagespeed.PageSpeedPipeline{}).Get("/preview", func(r *w
 
 ### Goal
 
-Cache `GET /api/users/42/projects` responses separately for each authenticated user and invalidate cached entries automatically when a `POST` mutates the same resource path.
+Cache `GET /api/users/42/projects` responses separately for each authenticated user verified by `go.laravel.com/auth` and invalidate cached entries automatically when a `POST` mutates the same resource path.
 
 ### Complete code
 
@@ -81,15 +81,12 @@ app, err := laravel.New(laravel.Options{
 	},
 	Routes: laravel.Routes{
 		Bare: func(route *routing.Router, _ *config.Config) {
-			authMiddleware := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
-				if uid := r.Header.Get("X-User-ID"); uid != "" {
-					r = r.WithContext(laravelpagespeed.WithCacheUserID(r, uid))
-				}
-				return next(r)
+			tokenAuth := auth.Via(func(r *web.Request) (*User, error) {
+				return verifyBearerToken(r.Context(), r.BearerToken())
 			})
-			route.Middleware(authMiddleware, laravelpagespeed.APIResponseCache{}).
+			route.Middleware(tokenAuth, laravelpagespeed.APIResponseCache{}).
 				Get("/api/users/42/projects", listProjects)
-			route.Middleware(authMiddleware, laravelpagespeed.APIResponseCache{}).
+			route.Middleware(tokenAuth, laravelpagespeed.APIResponseCache{}).
 				Post("/api/users/42/projects", createProject)
 		},
 	},
@@ -98,7 +95,7 @@ app, err := laravel.New(laravel.Options{
 
 ### How it works and pitfalls
 
-In per-user mode, requests without a user ID (neither `WithCacheUserID` nor `auth.ID(r)`) always bypass the cache so unauthenticated visitors never share a cached bucket. Responses carrying `Set-Cookie` or `res.WithCookie(...)` are never cached.
+`APIResponseCache` reads the verified user identity from `auth.ID(r)` automatically after `auth.Via` or `auth.Session`. Never populate `WithCacheUserID` from an unverified client header; use it only when wiring a custom verified authentication layer. Requests without a verified user ID always bypass per-user caching, and responses carrying `Set-Cookie` or `res.WithCookie(...)` are never cached.
 
 ## 4. Circuit breaker scoped by route name with JSON health probes
 

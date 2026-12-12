@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -49,7 +50,7 @@ func (m MinifyJSON) Handle(r *web.Request, next web.Next) *web.Response {
 	if !pagespeed.IsAPITransformEligible(status, res.Header) {
 		return res
 	}
-	if !pagespeed.IsJSONContentType(res.Header.Get("Content-Type")) {
+	if !hasMatchingContentType(res.Header, pagespeed.IsJSONContentType) {
 		return res
 	}
 	if !utf8.Valid(res.Body) {
@@ -60,7 +61,8 @@ func (m MinifyJSON) Handle(r *web.Request, next web.Next) *web.Response {
 		return res
 	}
 	res.Body = []byte(minified)
-	if res.Header != nil && res.Header.Get("Content-Length") != "" {
+	if res.Header != nil && hasHeaderFold(res.Header, "Content-Length") {
+		deleteHeaderFold(res.Header, "Content-Length")
 		res.Header.Set("Content-Length", strconv.Itoa(len(res.Body)))
 	}
 	return res
@@ -96,28 +98,30 @@ func (m APIETag) Handle(r *web.Request, next web.Next) *web.Response {
 	if len(res.Body) > cfg.MaxResponseBytes {
 		return res
 	}
-	if !pagespeed.IsAPIContentType(res.Header.Get("Content-Type"), false) {
+	if !hasMatchingContentType(res.Header, func(ct string) bool {
+		return pagespeed.IsAPIContentType(ct, false)
+	}) {
 		return res
 	}
 	if res.Header == nil {
 		res.Header = http.Header{}
 	}
-	if res.Header.Get("ETag") != "" {
+	if hasNonEmptyHeaderFold(res.Header, "ETag") {
 		return res
 	}
 
 	etag := pagespeed.ComputeETag(res.Body, cfg.ETagAlgorithm())
 	res.Header.Set("ETag", etag)
-	if res.Header.Get("Cache-Control") == "" {
+	if !hasNonEmptyHeaderFold(res.Header, "Cache-Control") {
 		res.Header.Set("Cache-Control", fmt.Sprintf("max-age=%d, must-revalidate, private", cfg.APIETagMaxAge))
 	}
 
-	if pagespeed.ETagMatchesHeaders(r.Header.Values("If-None-Match"), etag) {
+	if pagespeed.ETagMatchesHeaders(headerValuesFold(r.Header, "If-None-Match"), etag) {
 		res.Status = http.StatusNotModified
 		res.Body = nil
-		res.Header.Del("Content-Length")
-		res.Header.Del("Content-Type")
-		res.Header.Del("Content-Encoding")
+		deleteHeaderFold(res.Header, "Content-Length")
+		deleteHeaderFold(res.Header, "Content-Type")
+		deleteHeaderFold(res.Header, "Content-Encoding")
 	}
 
 	return res
@@ -142,14 +146,16 @@ func (m APISecurityHeaders) Handle(r *web.Request, next web.Next) *web.Response 
 	if !cfg.Enable || pagespeed.ShouldSkipPath(r.URL.Path, cfg.Skip) {
 		return res
 	}
-	if !pagespeed.IsAPIContentType(res.Header.Get("Content-Type"), true) {
+	if !hasMatchingContentType(res.Header, func(ct string) bool {
+		return pagespeed.IsAPIContentType(ct, true)
+	}) {
 		return res
 	}
 	if res.Header == nil {
 		res.Header = http.Header{}
 	}
 	for _, pair := range pagespeed.BuildAPISecurityHeaders(cfg.SecurityHeadersConfig(), r.IsSecure()) {
-		if res.Header.Get(pair.Name) == "" {
+		if !hasNonEmptyHeaderFold(res.Header, pair.Name) {
 			res.Header.Set(pair.Name, pair.Value)
 		}
 	}
@@ -161,9 +167,10 @@ func (m APISecurityHeaders) Handle(r *web.Request, next web.Next) *web.Response 
 // compression reduces byte size.
 //
 // To protect against BREACH-style compression side channels, responses carrying
-// Set-Cookie headers or attached cookies, as well as responses to requests with
-// Cookie, Authorization, or Proxy-Authorization headers, are skipped unless
-// Cache-Control explicitly includes top-level public.
+// Set-Cookie headers or attached cookies, as well as responses to credentialed
+// or authenticated requests (Cookie, Authorization, Proxy-Authorization,
+// WithCacheUserID, or auth.ID), are skipped unless Cache-Control explicitly
+// includes top-level public.
 //
 // PHP equivalent: VinkiusLabs\LaravelPageSpeed\Middleware\ApiResponseCompression.
 type APIResponseCompression struct {
@@ -191,31 +198,48 @@ func (m APIResponseCompression) Handle(r *web.Request, next web.Next) *web.Respo
 	if !pagespeed.IsAPITransformEligible(status, res.Header) {
 		return res
 	}
-	if !pagespeed.IsAPIContentType(res.Header.Get("Content-Type"), true) {
-		return res
-	}
-	if !pagespeed.AcceptsGzip(r.Header.Get("Accept-Encoding")) {
+	if !hasMatchingContentType(res.Header, func(ct string) bool {
+		return pagespeed.IsAPIContentType(ct, true)
+	}) {
 		return res
 	}
 
-	// BREACH guard: skip responses with cookies or credentialed requests without public caching.
+	// BREACH guard: skip responses with cookies or credentialed/authenticated requests without public caching.
 	if hasResponseCookies(res) {
 		return res
 	}
-	if hasRequestCredentials(r) && !pagespeed.CacheControlHasDirective(res.Header.Get("Cache-Control"), "public") {
+	_, hasUser := resolveCacheUserID(r)
+	if (hasRequestCredentials(r) || hasUser) && !headerCacheControlHasDirective(res.Header, "public") {
 		return res
 	}
 
-	result, ok := pagespeed.CompressGzip(res.Body, cfg.CompressionConfig())
-	if !ok {
+	compCfg := cfg.CompressionConfig()
+	if len(res.Body) < compCfg.MinSize {
 		return res
 	}
 
 	if res.Header == nil {
 		res.Header = http.Header{}
 	}
+
+	// Negotiate over all Accept-Encoding header fields combined (RFC 9110 §12.5.3).
+	acceptEncoding := strings.Join(headerValuesFold(r.Header, "Accept-Encoding"), ", ")
+	if !pagespeed.AcceptsGzip(acceptEncoding) {
+		// Emit Vary: Accept-Encoding on negotiated identity variants too (RFC 9111 §4.1).
+		appendVaryHeader(res.Header, "Accept-Encoding")
+		return res
+	}
+
+	result, ok := pagespeed.CompressGzip(res.Body, compCfg)
+	if !ok {
+		appendVaryHeader(res.Header, "Accept-Encoding")
+		return res
+	}
+
 	res.Body = result.Body
+	deleteHeaderFold(res.Header, "Content-Encoding")
 	res.Header.Set("Content-Encoding", "gzip")
+	deleteHeaderFold(res.Header, "Content-Length")
 	res.Header.Set("Content-Length", strconv.Itoa(result.CompressedSize))
 	appendVaryHeader(res.Header, "Accept-Encoding")
 
@@ -253,7 +277,9 @@ func (m APIPerformanceHeaders) Handle(r *web.Request, next web.Next) *web.Respon
 	if !cfg.Enable || pagespeed.ShouldSkipPath(req.URL.Path, cfg.Skip) {
 		return res
 	}
-	if !pagespeed.IsAPIContentType(res.Header.Get("Content-Type"), true) {
+	if !hasMatchingContentType(res.Header, func(ct string) bool {
+		return pagespeed.IsAPIContentType(ct, true)
+	}) {
 		return res
 	}
 	if res.Header == nil {
@@ -267,7 +293,7 @@ func (m APIPerformanceHeaders) Handle(r *web.Request, next web.Next) *web.Respon
 	if reqID == "" {
 		reqID = generateFallbackRequestID()
 	}
-	if res.Header.Get("X-Request-ID") == "" {
+	if !hasNonEmptyHeaderFold(res.Header, "X-Request-ID") {
 		res.Header.Set("X-Request-ID", reqID)
 	}
 
@@ -290,8 +316,8 @@ func (m APIPerformanceHeaders) Handle(r *web.Request, next web.Next) *web.Respon
 }
 
 // APIResponseCache caches eligible 200 OK GET API responses in memory with
-// RFC 9111 storage checks, origin/user/vary key isolation, and dynamic path tag
-// invalidation on mutating methods.
+// RFC 9111 storage and freshness checks, origin/user/vary key isolation, and
+// dynamic path tag invalidation on mutating methods.
 //
 // PHP equivalent: VinkiusLabs\LaravelPageSpeed\Middleware\ApiResponseCache.
 type APIResponseCache struct {
@@ -334,18 +360,18 @@ func (m APIResponseCache) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 
 	hasCreds := hasRequestCredentials(r)
-	var userID string
-	var hasUser bool
+	userID, hasUser := resolveCacheUserID(r)
+
 	if cacheCfg.PerUser {
-		userID, hasUser = resolveCacheUserID(r)
 		// Never fall back to a shared guest bucket in per-user mode.
 		if !hasUser {
 			return next(r)
 		}
-		if hasCreds && !cacheCfg.CacheAuthenticated {
+		if (hasCreds || hasUser) && !cacheCfg.CacheAuthenticated {
 			return next(r)
 		}
-	} else if hasCreds {
+	} else if hasCreds || hasUser {
+		// Never serve or store known authenticated identities in the shared guest bucket.
 		return next(r)
 	}
 
@@ -353,13 +379,14 @@ func (m APIResponseCache) Handle(r *web.Request, next web.Next) *web.Response {
 	if r.IsSecure() {
 		scheme = "https"
 	}
+	origin := strings.Join(headerValuesFold(r.Header, "Origin"), ", ")
 	cacheKey := pagespeed.BuildCacheKey(
 		scheme,
 		r.Host,
-		r.Header.Get("Origin"),
+		origin,
 		r.URL.RequestURI(),
 		userID,
-		hasUser,
+		cacheCfg.PerUser && hasUser,
 		cacheCfg.VaryHeaders,
 		r.Header,
 	)
@@ -390,17 +417,18 @@ func (m APIResponseCache) Handle(r *web.Request, next web.Next) *web.Response {
 		return res
 	}
 
-	ttl, ok := cacheableResponseTTL(res, cacheCfg, hasUser)
+	remainingTTL, initialAge, ok := cacheableResponseFreshness(res, cacheCfg, cacheCfg.PerUser && hasUser, cache.Now())
 	if !ok {
 		return res
 	}
 
 	tags := pagespeed.GenerateDynamicTags(r.URL.Path, cacheCfg.DynamicTagging)
 	cache.Put(cacheKey, pagespeed.CachedResponse{
-		Body:   res.Body,
-		Status: cmp.Or(res.Status, http.StatusOK),
-		Header: res.Header,
-	}, tags, ttl)
+		Body:       res.Body,
+		Status:     cmp.Or(res.Status, http.StatusOK),
+		Header:     res.Header,
+		InitialAge: initialAge,
+	}, tags, remainingTTL)
 
 	if res.Header == nil {
 		res.Header = http.Header{}
@@ -544,28 +572,100 @@ func (m APIHealthCheck) resolveChecker(r *web.Request) *pagespeed.HealthChecker 
 	return nil
 }
 
+// headerValuesFold returns all values for header keys matching name ASCII
+// case-insensitively, so noncanonical map keys (such as lowercase "cache-control")
+// are never missed.
+func headerValuesFold(h http.Header, name string) []string {
+	if len(h) == 0 {
+		return nil
+	}
+	var keys []string
+	for k := range h {
+		if strings.EqualFold(k, name) {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	slices.Sort(keys)
+	var vals []string
+	for _, k := range keys {
+		vals = append(vals, h[k]...)
+	}
+	return vals
+}
+
+func hasHeaderFold(h http.Header, name string) bool {
+	for k := range h {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNonEmptyHeaderFold(h http.Header, name string) bool {
+	for _, v := range headerValuesFold(h, name) {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func deleteHeaderFold(h http.Header, name string) {
+	for k := range h {
+		if strings.EqualFold(k, name) {
+			delete(h, k)
+		}
+	}
+}
+
+func hasMatchingContentType(h http.Header, match func(string) bool) bool {
+	vals := headerValuesFold(h, "Content-Type")
+	if len(vals) == 0 {
+		return false
+	}
+	for _, v := range vals {
+		if !match(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func headerCacheControlHasDirective(h http.Header, directive string) bool {
+	for _, cc := range headerValuesFold(h, "Cache-Control") {
+		if pagespeed.CacheControlHasDirective(cc, directive) {
+			return true
+		}
+	}
+	return false
+}
+
 func hasResponseCookies(res *web.Response) bool {
 	if len(res.Cookies()) > 0 {
 		return true
 	}
-	return res.Header != nil && len(res.Header.Values("Set-Cookie")) > 0
+	return len(headerValuesFold(res.Header, "Set-Cookie")) > 0
 }
 
 func hasRequestCredentials(r *web.Request) bool {
-	return len(r.Header.Values("Cookie")) > 0 ||
-		len(r.Header.Values("Authorization")) > 0 ||
-		len(r.Header.Values("Proxy-Authorization")) > 0
+	return len(headerValuesFold(r.Header, "Cookie")) > 0 ||
+		len(headerValuesFold(r.Header, "Authorization")) > 0 ||
+		len(headerValuesFold(r.Header, "Proxy-Authorization")) > 0
 }
 
 func requestBypassesCache(r *web.Request) bool {
-	for _, cc := range r.Header.Values("Cache-Control") {
+	for _, cc := range headerValuesFold(r.Header, "Cache-Control") {
 		if pagespeed.CacheControlHasDirective(cc, "no-cache") ||
 			pagespeed.CacheControlHasDirective(cc, "no-store") ||
 			pagespeed.CacheControlDirectiveIsZero(cc, "max-age") {
 			return true
 		}
 	}
-	for _, pragma := range r.Header.Values("Pragma") {
+	for _, pragma := range headerValuesFold(r.Header, "Pragma") {
 		if strings.Contains(strings.ToLower(pragma), "no-cache") {
 			return true
 		}
@@ -583,30 +683,33 @@ func resolveCacheUserID(r *web.Request) (string, bool) {
 	return "", false
 }
 
-func cacheableResponseTTL(res *web.Response, cfg pagespeed.APICacheConfig, hasUser bool) (time.Duration, bool) {
+// cacheableResponseFreshness enforces RFC 9111 storage rules and computes
+// (remainingFreshness, initialAge, cacheable) accounting for upstream Age,
+// Date, Expires, s-maxage, max-age, and cfg.TTL.
+func cacheableResponseFreshness(res *web.Response, cfg pagespeed.APICacheConfig, perUserWithID bool, now time.Time) (time.Duration, time.Duration, bool) {
 	status := cmp.Or(res.Status, http.StatusOK)
 	if status != http.StatusOK {
-		return 0, false
+		return 0, 0, false
 	}
 	if hasResponseCookies(res) {
-		return 0, false
+		return 0, 0, false
 	}
 
-	ct := res.Header.Get("Content-Type")
-	if !matchesCacheableContentType(ct, cfg.CacheableContentTypes) {
-		return 0, false
+	if !hasMatchingContentType(res.Header, func(ct string) bool {
+		return matchesCacheableContentType(ct, cfg.CacheableContentTypes)
+	}) {
+		return 0, 0, false
 	}
 
-	// RFC 9111 Vary validation: reject "*" and any Vary field not covered by
-	// Origin (always in key) or cfg.VaryHeaders.
-	for _, varyVal := range res.Header.Values("Vary") {
+	// RFC 9111 Vary validation across all case-insensitive Vary map keys.
+	for _, varyVal := range headerValuesFold(res.Header, "Vary") {
 		for field := range strings.SplitSeq(varyVal, ",") {
 			field = strings.TrimSpace(field)
 			if field == "" {
 				continue
 			}
 			if field == "*" {
-				return 0, false
+				return 0, 0, false
 			}
 			if strings.EqualFold(field, "Origin") {
 				continue
@@ -619,42 +722,116 @@ func cacheableResponseTTL(res *web.Response, cfg pagespeed.APICacheConfig, hasUs
 				}
 			}
 			if !covered {
-				return 0, false
+				return 0, 0, false
 			}
 		}
 	}
 
-	ttl := cfg.TTL
-	for _, cc := range res.Header.Values("Cache-Control") {
+	const maxDurationSecs = uint64(math.MaxInt64 / int64(time.Second))
+
+	// Parse upstream Age (RFC 9111 §5.1). Multiple, malformed, or overflowing Age fields fail closed.
+	var ageHeader time.Duration
+	if ageVals := headerValuesFold(res.Header, "Age"); len(ageVals) > 0 {
+		if len(ageVals) > 1 {
+			return 0, 0, false
+		}
+		secs, err := strconv.ParseUint(strings.TrimSpace(ageVals[0]), 10, 64)
+		if err != nil || secs > maxDurationSecs {
+			return 0, 0, false
+		}
+		ageHeader = time.Duration(secs) * time.Second
+	}
+
+	// Parse Date header (RFC 9111 §4.2.3) for apparent age and Expires subtraction.
+	var dateVal time.Time
+	hasDate := false
+	if dateVals := headerValuesFold(res.Header, "Date"); len(dateVals) > 0 {
+		if len(dateVals) > 1 {
+			return 0, 0, false
+		}
+		parsed, err := http.ParseTime(strings.TrimSpace(dateVals[0]))
+		if err != nil {
+			return 0, 0, false
+		}
+		dateVal = parsed
+		hasDate = true
+	}
+
+	var apparentAge time.Duration
+	if hasDate && now.After(dateVal) {
+		apparentAge = now.Sub(dateVal)
+	}
+	initialAge := max(apparentAge, ageHeader)
+
+	var (
+		hasSMaxAge bool
+		sMaxAge    time.Duration
+		hasMaxAge  bool
+		maxAge     time.Duration
+	)
+	for _, cc := range headerValuesFold(res.Header, "Cache-Control") {
 		if pagespeed.CacheControlHasDirective(cc, "no-store") ||
 			pagespeed.CacheControlHasDirective(cc, "no-cache") ||
 			pagespeed.CacheControlDirectiveIsZero(cc, "max-age") ||
 			pagespeed.CacheControlDirectiveIsZero(cc, "s-maxage") {
-			return 0, false
+			return 0, 0, false
 		}
-		if pagespeed.CacheControlHasDirective(cc, "private") && !(cfg.PerUser && hasUser) {
-			return 0, false
+		if pagespeed.CacheControlHasDirective(cc, "private") && !perUserWithID {
+			return 0, 0, false
 		}
 		if !cfg.PerUser {
-			if sMax, ok := pagespeed.CacheControlDirectiveUint64(cc, "s-maxage"); ok {
-				d := time.Duration(sMax) * time.Second
-				if ttl == 0 || d < ttl {
-					ttl = d
+			if n, ok := pagespeed.CacheControlDirectiveUint64(cc, "s-maxage"); ok {
+				d := time.Duration(min(n, maxDurationSecs)) * time.Second
+				if !hasSMaxAge || d < sMaxAge {
+					hasSMaxAge = true
+					sMaxAge = d
 				}
 			}
 		}
-		if maxAge, ok := pagespeed.CacheControlDirectiveUint64(cc, "max-age"); ok {
-			d := time.Duration(maxAge) * time.Second
-			if ttl == 0 || d < ttl {
-				ttl = d
+		if n, ok := pagespeed.CacheControlDirectiveUint64(cc, "max-age"); ok {
+			d := time.Duration(min(n, maxDurationSecs)) * time.Second
+			if !hasMaxAge || d < maxAge {
+				hasMaxAge = true
+				maxAge = d
 			}
 		}
 	}
 
-	if ttl <= 0 {
-		return 0, false
+	// RFC 9111 §4.2.1 freshness lifetime precedence: s-maxage > max-age > Expires > heuristic/config TTL.
+	var freshness time.Duration
+	switch {
+	case hasSMaxAge:
+		freshness = sMaxAge
+	case hasMaxAge:
+		freshness = maxAge
+	case hasHeaderFold(res.Header, "Expires"):
+		expVals := headerValuesFold(res.Header, "Expires")
+		if len(expVals) != 1 {
+			return 0, 0, false
+		}
+		expTime, err := http.ParseTime(strings.TrimSpace(expVals[0]))
+		if err != nil {
+			// RFC 9111 §5.3: invalid Expires (e.g. "0" or "-1") means already expired.
+			return 0, 0, false
+		}
+		ref := now
+		if hasDate {
+			ref = dateVal
+		}
+		freshness = expTime.Sub(ref)
+	default:
+		freshness = cfg.TTL
 	}
-	return ttl, true
+
+	if cfg.TTL > 0 && freshness > cfg.TTL {
+		freshness = cfg.TTL
+	}
+
+	remaining := freshness - initialAge
+	if remaining <= 0 {
+		return 0, 0, false
+	}
+	return remaining, initialAge, true
 }
 
 func matchesCacheableContentType(ct string, allowed []string) bool {
@@ -674,19 +851,18 @@ func matchesCacheableContentType(ct string, allowed []string) bool {
 	return false
 }
 
+// appendVaryHeader ensures token appears in the response's Vary header without
+// clobbering existing Vary header fields (preserving separate Vary lines and
+// noncanonical keys).
 func appendVaryHeader(h http.Header, token string) {
-	for _, existing := range h.Values("Vary") {
+	for _, existing := range headerValuesFold(h, "Vary") {
 		for part := range strings.SplitSeq(existing, ",") {
 			if strings.EqualFold(strings.TrimSpace(part), token) {
 				return
 			}
 		}
 	}
-	if cur := h.Get("Vary"); cur != "" {
-		h.Set("Vary", cur+", "+token)
-	} else {
-		h.Set("Vary", token)
-	}
+	h.Add("Vary", token)
 }
 
 func generateFallbackRequestID() string {

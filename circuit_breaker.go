@@ -354,13 +354,20 @@ func (cb *CircuitBreaker) getOrCreateLocked(circuitID string) *circuitEntry {
 		return ent
 	}
 	for len(cb.entries) >= cb.cfg.MaxCircuits {
-		front := cb.order.Front()
-		if front == nil {
+		// Avoid evicting a circuit with an active half-open probe when other entries exist.
+		victim := cb.order.Front()
+		for victim != nil && victim.Value.(*circuitEntry).probeInFlight {
+			victim = victim.Next()
+		}
+		if victim == nil {
+			victim = cb.order.Front()
+		}
+		if victim == nil {
 			break
 		}
-		oldest := front.Value.(*circuitEntry)
+		oldest := victim.Value.(*circuitEntry)
 		delete(cb.entries, oldest.id)
-		cb.order.Remove(front)
+		cb.order.Remove(victim)
 	}
 	ent := &circuitEntry{
 		id:         circuitID,

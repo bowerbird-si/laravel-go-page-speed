@@ -39,6 +39,9 @@ func InlineCSSWithLimits(input string, limits Limits) (string, error) {
 	if !containsASCIIFold(input, "style=") {
 		return input, nil
 	}
+	if HasMetaCSPHashes(input) || !MetaCSPAllowsInlineCSSHoist(input) {
+		return input, nil
+	}
 
 	tokens := scanHTML(input)
 
@@ -263,9 +266,12 @@ func isSafeInlineCSSValue(css string) bool {
 	if strings.TrimSpace(css) == "" {
 		return false
 	}
+	// Reject structural CSS/HTML delimiters, escapes, entities, comments, and NUL
+	// everywhere before quote tracking so bad-URL or string tokenizer divergences
+	// can never allow rule breakout or tag closure.
 	for i := range len(css) {
 		c := css[i]
-		if c == 0 || c == '&' || c == '\\' {
+		if c == 0 || c == '&' || c == '\\' || c == '{' || c == '}' || c == '<' || c == '>' {
 			return false
 		}
 		if i+1 < len(css) {
@@ -307,11 +313,16 @@ func isSafeInlineCSSValue(css string) bool {
 		}
 		switch c {
 		case '\'':
+			// Reject quotes appearing partway through an unquoted url(...) token.
+			if parenDepth > 0 && i > 0 && !isHTMLSpace(css[i-1]) && css[i-1] != '(' && css[i-1] != ',' && css[i-1] != ':' {
+				return false
+			}
 			inSingle = true
 		case '"':
+			if parenDepth > 0 && i > 0 && !isHTMLSpace(css[i-1]) && css[i-1] != '(' && css[i-1] != ',' && css[i-1] != ':' {
+				return false
+			}
 			inDouble = true
-		case '{', '}', '<', '>':
-			return false
 		case '(':
 			parenDepth++
 		case ')':

@@ -1,5 +1,5 @@
 tagline = "Go port of renatomarinho/laravel-page-speed: HTML optimization and API performance middleware for Laravel for Go."
-lead = "Eight linear-time HTML optimization transforms (inline CSS, attribute elision, DNS prefetch, comment removal, URL trimming, quote removal, whitespace collapse, and script deferring) built on golang.org/x/net/html plus eight API middlewares for Laravel for Go v0.3.0. Streamed, file, download, and oversized responses pass through untouched, and every transform is verified against 88 shared PHP fixtures."
+lead = "Eight linear-time HTML optimization transforms (inline CSS, attribute elision, DNS prefetch, comment removal, URL trimming, quote removal, whitespace collapse, and script deferring) built on golang.org/x/net/html plus eight API middlewares for Laravel for Go v0.3.0. Body-processing middlewares skip streamed, file, download, and oversized responses without buffering, verified against 88 shared PHP fixtures."
 install = "go get github.com/bowerbird-si/laravel-go-page-speed"
 
 [[feature]]

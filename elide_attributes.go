@@ -36,11 +36,27 @@ func ElideAttributesWithLimits(input string, limits Limits) (string, error) {
 		}
 
 		isForm := equalASCIIFold(input[tok.nameStart:tok.nameEnd], "form")
+		methodCount, disabledCount, selectedCount := 0, 0, 0
+		for _, attr := range tok.attrs {
+			attrName := input[attr.nameStart:attr.nameEnd]
+			switch {
+			case isForm && equalASCIIFold(attrName, "method"):
+				methodCount++
+			case equalASCIIFold(attrName, "disabled"):
+				disabledCount++
+			case equalASCIIFold(attrName, "selected"):
+				selectedCount++
+			}
+		}
+
 		cursor := tok.start
 
 		for _, attr := range tok.attrs {
 			attrName := input[attr.nameStart:attr.nameEnd]
-			if isForm && attr.hasValue && equalASCIIFold(attrName, "method") &&
+			// Never delete the first method="get" if a duplicate method attribute
+			// exists on the same <form>, because removing the first would promote
+			// the previously ignored duplicate.
+			if isForm && methodCount == 1 && attr.hasValue && equalASCIIFold(attrName, "method") &&
 				equalASCIIFold(input[attr.valStart:attr.valEnd], "get") {
 				removeStart := attr.start
 				for removeStart > cursor && isHTMLSpace(input[removeStart-1]) {
@@ -57,7 +73,9 @@ func ElideAttributesWithLimits(input string, limits Limits) (string, error) {
 				continue
 			}
 
-			if attr.hasValue && (equalASCIIFold(attrName, "disabled") || equalASCIIFold(attrName, "selected")) {
+			if attr.hasValue &&
+				((equalASCIIFold(attrName, "disabled") && disabledCount == 1) ||
+					(equalASCIIFold(attrName, "selected") && selectedCount == 1)) {
 				out.WriteString(input[cursor:attr.start])
 				out.WriteString(attrName)
 				if attr.end < tok.end && !isHTMLSpace(input[attr.end]) && input[attr.end] != '>' && input[attr.end] != '/' {

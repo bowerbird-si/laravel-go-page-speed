@@ -76,6 +76,16 @@ func (t Transform) Apply(input string, limits Limits) (string, error) {
 }
 
 var defaultTransformOrder = []Transform{
+	TransformElideAttributes,
+	TransformInsertDNSPrefetch,
+	TransformRemoveComments,
+	TransformTrimURLs,
+	TransformRemoveQuotes,
+	TransformCollapseWhitespace,
+	TransformDeferJavascript,
+}
+
+var fullTransformOrder = []Transform{
 	TransformInlineCSS,
 	TransformElideAttributes,
 	TransformInsertDNSPrefetch,
@@ -89,15 +99,30 @@ var defaultTransformOrder = []Transform{
 // Pipeline runs an ordered sequence of HTML [Transform] passes with shared
 // resource [Limits].
 type Pipeline struct {
-	transforms []Transform
-	limits     Limits
+	transforms    []Transform
+	limits        Limits
+	httpsDocument bool
 }
 
-// DefaultPipeline returns a [Pipeline] containing all eight HTML transforms in
-// recommended execution order with [DefaultLimits].
+// DefaultPipeline returns a [Pipeline] containing the seven cascade-preserving
+// HTML transforms in recommended execution order with [DefaultLimits].
+//
+// [TransformInlineCSS] is opt-in (see [FullPipeline] or [NewPipeline]) because
+// moving inline style attributes into a <style> class rule lowers their CSS
+// cascade specificity relative to stylesheet selectors.
 func DefaultPipeline() Pipeline {
 	return Pipeline{
 		transforms: slices.Clone(defaultTransformOrder),
+		limits:     DefaultLimits(),
+	}
+}
+
+// FullPipeline returns a [Pipeline] containing all eight HTML transforms
+// (including [TransformInlineCSS]) in recommended execution order with
+// [DefaultLimits].
+func FullPipeline() Pipeline {
+	return Pipeline{
+		transforms: slices.Clone(fullTransformOrder),
 		limits:     DefaultLimits(),
 	}
 }
@@ -114,6 +139,19 @@ func NewPipeline(transforms ...Transform) Pipeline {
 func (p Pipeline) WithLimits(limits Limits) Pipeline {
 	p.limits = limits
 	return p
+}
+
+// WithHTTPSDocument returns a copy of p configured with whether the document is
+// served over HTTPS. When true, [TransformTrimURLs] may also strip "https:" into
+// protocol-relative "//" URLs (unless an overriding non-HTTPS <base href> exists).
+func (p Pipeline) WithHTTPSDocument(isHTTPS bool) Pipeline {
+	p.httpsDocument = isHTTPS
+	return p
+}
+
+// HTTPSDocument reports whether p treats input documents as served over HTTPS.
+func (p Pipeline) HTTPSDocument() bool {
+	return p.httpsDocument
 }
 
 // Limits returns the [Limits] configured on p.
@@ -134,7 +172,11 @@ func (p Pipeline) Run(input string) (string, error) {
 	current := input
 	var err error
 	for _, t := range p.transforms {
-		current, err = t.Apply(current, p.limits)
+		if t == TransformTrimURLs {
+			current, err = TrimURLsWithOptions(current, p.limits, TrimURLsOptions{AllowHTTPS: p.httpsDocument})
+		} else {
+			current, err = t.Apply(current, p.limits)
+		}
 		if err != nil {
 			return "", err
 		}

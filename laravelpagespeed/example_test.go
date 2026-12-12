@@ -38,8 +38,8 @@ func ExamplePageSpeedPipeline() {
 	app.ServeHTTP(rec, req)
 
 	body := rec.Body.String()
-	fmt.Println(strings.Contains(body, `<style>.page_speed_1{ color: red; }</style>`))
 	fmt.Println(strings.Contains(body, `<link rel="dns-prefetch" href="//example.com">`))
+	fmt.Println(!strings.Contains(body, `<!-- note -->`))
 	// Output:
 	// true
 	// true

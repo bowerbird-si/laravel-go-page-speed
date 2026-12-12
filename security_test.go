@@ -9,6 +9,7 @@ import (
 	"time"
 
 	pagespeed "github.com/bowerbird-si/laravel-go-page-speed"
+	"golang.org/x/net/html"
 )
 
 func TestSizeLimitRejectsOversizedInputs(t *testing.T) {
@@ -49,7 +50,8 @@ func TestInlineCSSGuardsValuesClassesForeignSubtreesAndHead(t *testing.T) {
 		t.Fatalf("missing </head>: got (%q, %v), want %q", gotNoHead, err, noHead)
 	}
 
-	// Unsafe style values remain inline instead of being hoisted into <style>.
+	// Unsafe style values remain inline instead of being hoisted into <style>,
+	// including bad-URL quote recovery and braces inside quoted strings.
 	guarded := `<!DOCTYPE html><html><head></head><body>` +
 		`<div style="color:red;</style><p>x</p>">A</div>` +
 		`<div style="color:red}body{color:blue">B</div>` +
@@ -57,6 +59,8 @@ func TestInlineCSSGuardsValuesClassesForeignSubtreesAndHead(t *testing.T) {
 		`<div style="color:red; /* unterminated">D</div>` +
 		`<div style="font-family:&quot;Fira&quot;">E</div>` +
 		`<div style="content:'\7d'">F</div>` +
+		`<div style="background: url(x'y)}body{color:red;">G</div>` +
+		`<div style="content:'}body{color:red'">H</div>` +
 		`<div style="color: blue;">Safe</div>` +
 		`</body></html>`
 	out, err := pagespeed.InlineCSS(guarded)
@@ -70,12 +74,20 @@ func TestInlineCSSGuardsValuesClassesForeignSubtreesAndHead(t *testing.T) {
 		`style="color:red; /* unterminated"`,
 		`style="font-family:&quot;Fira&quot;"`,
 		`style="content:'\7d'"`,
+		`style="background: url(x'y)}body{color:red;"`,
+		`style="content:'}body{color:red'"`,
 		`<style>.page_speed_1{ color: blue; }</style>`,
 		`<div class="page_speed_1">Safe</div>`,
 	} {
 		if !strings.Contains(out, keep) {
 			t.Fatalf("expected %q in:\n%s", keep, out)
 		}
+	}
+
+	// Core InlineCSS also honours document <meta http-equiv="Content-Security-Policy">.
+	metaSplit := `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="style-src-attr 'none'; style-src-elem 'unsafe-inline'"></head><body><div style="color: red;">X</div></body></html>`
+	if gotMeta, err := pagespeed.InlineCSS(metaSplit); err != nil || gotMeta != metaSplit {
+		t.Fatalf("core InlineCSS must respect meta CSP split: got (%q, %v)", gotMeta, err)
 	}
 
 	// Existing page_speed_1 token must not collide with generated IDs.
@@ -172,22 +184,53 @@ func TestHTML5ScannerAlignmentProtectsRawtextEndTagsAndAttributes(t *testing.T) 
 }
 
 func TestInsertDNSPrefetchRejectsMalformedAndUserinfoURLs(t *testing.T) {
-	html := `<!DOCTYPE html><html><head lang="en"></head><body>` +
+	doc := `<!DOCTYPE html><html><head lang="en"></head><body>` +
 		`<a href="https://user:pass@secret.example.com/a">Userinfo</a>` +
 		`<a href='https://bad.example" data-x="1/x'>Bad</a>` +
+		`<a href="https://[::1%25%22%3E%3Cscript%3E]/x">IPv6ZoneInjection</a>` +
+		`<a href="https://[fe80::1%25eth0]/x">IPv6Zone</a>` +
+		`<a href="https://[2001:db8::1]/x">IPv6Clean</a>` +
 		`<a href="https://valid.example.com/page">Good</a>` +
 		`<!-- <a href="https://commented.example.com/x">Commented</a> -->` +
 		`</body></html>`
-	out, err := pagespeed.InsertDNSPrefetch(html)
+	out, err := pagespeed.InsertDNSPrefetch(doc)
 	if err != nil {
 		t.Fatalf("InsertDNSPrefetch: %v", err)
 	}
-	if !strings.Contains(out, "<head lang=\"en\">\n<link rel=\"dns-prefetch\" href=\"//valid.example.com\">") {
-		t.Fatalf("expected valid host injected after <head lang=\"en\">: %s", out)
+	if !strings.Contains(out, "<head lang=\"en\">\n<link rel=\"dns-prefetch\" href=\"//[2001:db8::1]\">\n<link rel=\"dns-prefetch\" href=\"//valid.example.com\">") {
+		t.Fatalf("expected clean IPv6 and valid host injected after <head lang=\"en\">: %s", out)
 	}
-	for _, forbidden := range []string{`href="//secret.example.com"`, `href="//bad.example`, `href="//commented.example.com"`} {
+	for _, forbidden := range []string{`href="//secret.example.com"`, `href="//bad.example`, `href="//commented.example.com"`, `<script>`, `href="//[fe80::1`, `href="//[::1`} {
 		if strings.Contains(out, forbidden) {
-			t.Fatalf("forbidden host leaked (%s): %s", forbidden, out)
+			t.Fatalf("forbidden host/markup leaked (%s): %s", forbidden, out)
+		}
+	}
+
+	// Verify parsed DOM has exactly two <link> elements inside <head> with only rel & href attributes.
+	parsed, err := html.Parse(strings.NewReader(out))
+	if err != nil {
+		t.Fatalf("html.Parse: %v", err)
+	}
+	var links []*html.Node
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "link" {
+			links = append(links, n)
+		}
+		if n.Type == html.ElementNode && n.Data == "script" {
+			t.Fatalf("unexpected <script> element parsed in output: %s", out)
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(parsed)
+	if len(links) != 2 {
+		t.Fatalf("expected 2 <link> elements, got %d", len(links))
+	}
+	for _, link := range links {
+		if len(link.Attr) != 2 || link.Attr[0].Key != "rel" || link.Attr[1].Key != "href" {
+			t.Fatalf("unexpected <link> attributes: %+v", link.Attr)
 		}
 	}
 }
@@ -256,6 +299,71 @@ func TestRemoveCommentsPreservesMarkupCSSTokensAndJSASI(t *testing.T) {
 	if strings.Count(outSplice, "</script>") != 1 {
 		t.Fatalf("comment removal created extra </script>: %s", outSplice)
 	}
+
+	// Unicode JS identifiers must stay separated across stripped block comments (typeof/**/π -> typeof π).
+	unicodeJS := `<!DOCTYPE html><html><body><script>var π = 3; var t = typeof/**/π;</script></body></html>`
+	outUni, err := pagespeed.RemoveComments(unicodeJS)
+	if err != nil {
+		t.Fatalf("RemoveComments unicode JS: %v", err)
+	}
+	if !strings.Contains(outUni, "typeof π;") {
+		t.Fatalf("Unicode JS identifier fused: %q", outUni)
+	}
+	outUniCollapse, err := pagespeed.CollapseWhitespace(unicodeJS)
+	if err != nil {
+		t.Fatalf("CollapseWhitespace unicode JS: %v", err)
+	}
+	if !strings.Contains(outUniCollapse, "typeof π;") {
+		t.Fatalf("CollapseWhitespace fused Unicode JS identifier: %q", outUniCollapse)
+	}
+
+	// Foreign <svg> CDATA and <script> HTML escape-state transitions must preserve exact parsed DOM.
+	countElements := func(doc string, tag string) int {
+		root, err := html.Parse(strings.NewReader(doc))
+		if err != nil {
+			t.Fatalf("html.Parse: %v", err)
+		}
+		count := 0
+		var walk func(*html.Node)
+		walk = func(n *html.Node) {
+			if n.Type == html.ElementNode && n.Data == tag {
+				count++
+			}
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				walk(c)
+			}
+		}
+		walk(root)
+		return count
+	}
+
+	svgCDATA := `<!DOCTYPE html><html><body><svg><![CDATA[ ]<!-- x -->]> <marker-el>inert</marker-el> ]]></svg></body></html>`
+	for name, fn := range map[string]func(string) (string, error){
+		"RemoveComments":     pagespeed.RemoveComments,
+		"CollapseWhitespace": pagespeed.CollapseWhitespace,
+	} {
+		outSVG, err := fn(svgCDATA)
+		if err != nil {
+			t.Fatalf("%s svg CDATA: %v", name, err)
+		}
+		if countElements(outSVG, "marker-el") != countElements(svgCDATA, "marker-el") {
+			t.Fatalf("%s changed SVG CDATA parsing boundary:\nin:  %s\nout: %s", name, svgCDATA, outSVG)
+		}
+	}
+
+	scriptEscape := "<!DOCTYPE html><html><body><script>// <!--\nvar a = \"<script></script><marker-el>inert</marker-el>\";\n// -->\n</script></body></html>"
+	for name, fn := range map[string]func(string) (string, error){
+		"RemoveComments":     pagespeed.RemoveComments,
+		"CollapseWhitespace": pagespeed.CollapseWhitespace,
+	} {
+		outEsc, err := fn(scriptEscape)
+		if err != nil {
+			t.Fatalf("%s script escape: %v", name, err)
+		}
+		if countElements(outEsc, "marker-el") != countElements(scriptEscape, "marker-el") {
+			t.Fatalf("%s changed script escape-state boundary:\nin:  %s\nout: %s", name, scriptEscape, outEsc)
+		}
+	}
 }
 
 func TestCollapseWhitespacePreservesFormattedAndRawtextElements(t *testing.T) {
@@ -290,6 +398,7 @@ func TestElideTrimQuotesAndDeferStayWithinHTMLStartTags(t *testing.T) {
 		`<p> method="get" disabled=true selected=1</p>` +
 		`<div method="get"></div>` +
 		`<form method="get"><input disabled="foo bar"></form>` +
+		`<form method="get" method="post"></form>` +
 		`<script>var s = ' method="get" disabled=true';</script>` +
 		`</body></html>`
 	elideOut, err := pagespeed.ElideAttributes(elideIn)
@@ -300,6 +409,7 @@ func TestElideTrimQuotesAndDeferStayWithinHTMLStartTags(t *testing.T) {
 		`<p> method="get" disabled=true selected=1</p>`,
 		`<div method="get"></div>`,
 		`<form><input disabled></form>`,
+		`<form method="get" method="post"></form>`,
 		`var s = ' method="get" disabled=true';`,
 	} {
 		if !strings.Contains(elideOut, want) {
@@ -307,30 +417,55 @@ func TestElideTrimQuotesAndDeferStayWithinHTMLStartTags(t *testing.T) {
 		}
 	}
 
+	// Default TrimURLs preserves explicit https:// URLs so HTTP documents are never downgraded,
+	// while trimming http:// URLs. TrimURLsForHTTPS trims https:// unless a non-HTTPS <base href> exists.
 	trimIn := `<!DOCTYPE html><html><body>` +
-		`<img data-src="https://keep.example/a.png" src="https://trim.example/a.png">` +
+		`<img data-src="https://keep.example/a.png" src="https://https.example/a.png">` +
+		`<img src="http://http.example/b.png">` +
+		`<form action="https://secure.example/login"></form>` +
 		`<a href="http:not-protocol-relative">X</a>` +
-		`<p>href="https://text.example/a"</p>` +
+		`<p>href="http://text.example/a"</p>` +
 		`</body></html>`
-	trimOut, err := pagespeed.TrimURLs(trimIn)
+	trimDefaultOut, err := pagespeed.TrimURLs(trimIn)
 	if err != nil {
-		t.Fatalf("TrimURLs: %v", err)
+		t.Fatalf("TrimURLs default: %v", err)
 	}
 	for _, want := range []string{
 		`data-src="https://keep.example/a.png"`,
-		`src="//trim.example/a.png"`,
+		`src="https://https.example/a.png"`,
+		`src="//http.example/b.png"`,
+		`action="https://secure.example/login"`,
 		`href="http:not-protocol-relative"`,
-		`<p>href="https://text.example/a"</p>`,
+		`<p>href="http://text.example/a"</p>`,
 	} {
-		if !strings.Contains(trimOut, want) {
-			t.Fatalf("TrimURLs expected %q in %s", want, trimOut)
+		if !strings.Contains(trimDefaultOut, want) {
+			t.Fatalf("TrimURLs default expected %q in %s", want, trimDefaultOut)
 		}
+	}
+	trimHTTPSOut, err := pagespeed.TrimURLsForHTTPS(trimIn)
+	if err != nil {
+		t.Fatalf("TrimURLsForHTTPS: %v", err)
+	}
+	for _, want := range []string{
+		`data-src="https://keep.example/a.png"`,
+		`src="//https.example/a.png"`,
+		`src="//http.example/b.png"`,
+		`action="//secure.example/login"`,
+	} {
+		if !strings.Contains(trimHTTPSOut, want) {
+			t.Fatalf("TrimURLsForHTTPS expected %q in %s", want, trimHTTPSOut)
+		}
+	}
+	baseHTTP := `<!DOCTYPE html><html><head><base href="http://legacy.example/"></head><body><form action="https://secure.example/pay"></form></body></html>`
+	if gotBase, err := pagespeed.TrimURLsForHTTPS(baseHTTP); err != nil || !strings.Contains(gotBase, `action="https://secure.example/pay"`) {
+		t.Fatalf("non-HTTPS <base href> must preserve https:// URLs: got (%q, %v)", gotBase, err)
 	}
 
 	quotesIn := `<!DOCTYPE html><html><body>` +
 		`<input type="" name="a=b" src="https://example.com/">` +
 		`<img src="a"alt="b">` +
 		`<img src="a'b" width="100" alt="x/>y"/>` +
+		`<svg><path src="a"/></svg>` +
 		`</body></html>`
 	quotesOut, err := pagespeed.RemoveQuotes(quotesIn)
 	if err != nil {
@@ -344,6 +479,7 @@ func TestElideTrimQuotesAndDeferStayWithinHTMLStartTags(t *testing.T) {
 		`src="a'b"`,
 		`width=100`,
 		`alt="x/>y">`,
+		`<svg><path src="a"/></svg>`,
 	} {
 		if !strings.Contains(quotesOut, want) {
 			t.Fatalf("RemoveQuotes expected %q in %s", want, quotesOut)
@@ -524,12 +660,12 @@ func TestAPIETagCacheCircuitBreakerAndHealthBehavior(t *testing.T) {
 		t.Fatal("positive gzip q-value must accept gzip")
 	}
 
-	// Bounded ResponseCache eviction, tag-index cleanup, and Connection hop-by-hop stripping.
+	// Bounded ResponseCache eviction, tag-index cleanup, and case-insensitive Connection hop-by-hop stripping.
 	cache := pagespeed.NewResponseCache(1)
 	for i := range 50 {
 		h := http.Header{
 			"Content-Type": {"application/json"},
-			"Connection":   {"X-Secret-Hop, keep-alive"},
+			"connection":   {"x-secret-hop, keep-alive"},
 			"X-Secret-Hop": {"internal"},
 			"X-Keep":       {"yes"},
 		}
@@ -669,18 +805,45 @@ func TestAPIETagCacheCircuitBreakerAndHealthBehavior(t *testing.T) {
 }
 
 func TestFullPipelineRunsAllEightTransformsCleanly(t *testing.T) {
-	html := "<!DOCTYPE html>\n<html>\n<head>\n<!-- comment -->\n<title>Demo</title>\n</head>\n<body>\n" +
+	doc := "<!DOCTYPE html>\n<html>\n<head>\n<!-- comment -->\n<title>Demo</title>\n</head>\n<body>\n" +
 		`<form method="get"><input type="text" disabled="true"/></form>` + "\n" +
 		`<div style="color: red;"><a href="https://example.com/a">Link</a></div>` + "\n" +
 		`<script src="https://cdn.example.com/app.js"></script>` + "\n" +
 		"</body>\n</html>"
-	p := pagespeed.DefaultPipeline()
-	if len(p.Transforms()) != 8 || p.Transforms()[0] != pagespeed.TransformInlineCSS {
-		t.Fatalf("unexpected default pipeline transforms: %v", p.Transforms())
+
+	// DefaultPipeline runs the 7 cascade-preserving transforms and keeps explicit https:// URLs.
+	def := pagespeed.DefaultPipeline()
+	if len(def.Transforms()) != 7 {
+		t.Fatalf("expected 7 default transforms, got %v", def.Transforms())
 	}
-	out, err := p.Run(html)
+	defOut, err := def.Run(doc)
 	if err != nil {
-		t.Fatalf("Pipeline.Run: %v", err)
+		t.Fatalf("DefaultPipeline.Run: %v", err)
+	}
+	for _, want := range []string{
+		`<link rel="dns-prefetch" href="//example.com">`,
+		`<link rel="dns-prefetch" href="//cdn.example.com">`,
+		`<form><input type=text disabled></form>`,
+		`style="color: red;"`,
+		`href="https://example.com/a"`,
+		`src=https://cdn.example.com/app.js defer></script>`,
+	} {
+		if !strings.Contains(defOut, want) {
+			t.Fatalf("expected %q in default pipeline output:\n%s", want, defOut)
+		}
+	}
+	if strings.Contains(defOut, "<!-- comment -->") {
+		t.Fatalf("comment should be removed: %s", defOut)
+	}
+
+	// FullPipeline().WithHTTPSDocument(true) runs all 8 transforms including opt-in InlineCSS and HTTPS trimming.
+	full := pagespeed.FullPipeline().WithHTTPSDocument(true)
+	if len(full.Transforms()) != 8 || full.Transforms()[0] != pagespeed.TransformInlineCSS {
+		t.Fatalf("unexpected full pipeline transforms: %v", full.Transforms())
+	}
+	out, err := full.Run(doc)
+	if err != nil {
+		t.Fatalf("FullPipeline.Run: %v", err)
 	}
 	for _, want := range []string{
 		`<link rel="dns-prefetch" href="//example.com">`,
@@ -691,10 +854,7 @@ func TestFullPipelineRunsAllEightTransformsCleanly(t *testing.T) {
 		`src=//cdn.example.com/app.js defer></script>`,
 	} {
 		if !strings.Contains(out, want) {
-			t.Fatalf("expected %q in pipeline output:\n%s", want, out)
+			t.Fatalf("expected %q in full pipeline output:\n%s", want, out)
 		}
-	}
-	if strings.Contains(out, "<!-- comment -->") {
-		t.Fatalf("comment should be removed: %s", out)
 	}
 }

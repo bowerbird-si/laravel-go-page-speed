@@ -60,11 +60,12 @@ func RemoveQuotesWithLimits(input string, limits Limits) (string, error) {
 				continue
 			}
 			// Verify the closing quote is separated from any adjacent attribute so
-			// removing quotes never absorbs the next attribute (e.g. src="a"alt="b").
+			// removing quotes never absorbs the next attribute (e.g. src="a"alt="b")
+			// or a retained trailing '/' on non-void elements (e.g. <svg><path src="a"/></svg>).
 			if attr.end < tok.end {
 				next := input[attr.end]
-				atSelfClose := tok.selfClosing && attr.end == tok.end-2 && next == '/'
-				if !isHTMLSpace(next) && next != '>' && !atSelfClose {
+				atStrippedSelfClose := stripSelfClose && attr.end == tok.end-2 && next == '/'
+				if !isHTMLSpace(next) && next != '>' && !atStrippedSelfClose {
 					continue
 				}
 			}

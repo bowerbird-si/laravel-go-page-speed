@@ -29,9 +29,9 @@ func ExampleDefaultPipeline() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(strings.Contains(optimized, `<style>.page_speed_1{ color: red; padding: 10px; }</style>`))
 	fmt.Println(strings.Contains(optimized, `<link rel="dns-prefetch" href="//example.com">`))
-	fmt.Println(strings.Contains(optimized, `src=//cdn.example.com/app.js defer></script>`))
+	fmt.Println(strings.Contains(optimized, `<form> <input type=text disabled> </form>`))
+	fmt.Println(strings.Contains(optimized, `src=https://cdn.example.com/app.js defer></script>`))
 	// Output:
 	// true
 	// true

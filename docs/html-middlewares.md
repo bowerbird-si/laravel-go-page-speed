@@ -10,18 +10,17 @@ All eight functions enforce `Limits.MaxInputBytes` (2 MiB by default) and return
 
 ## Recommended order and single-pass pipeline
 
-In `go.laravel.com/web`, middleware runs around `next(r)`, so the innermost middleware transforms the response body first and the outermost middleware runs last. To avoid repeated UTF-8 and CSP checks across eight separate middleware layers, use `laravelpagespeed.PageSpeedPipeline{}` (which runs `pagespeed.DefaultPipeline()` in one middleware pass):
+In `go.laravel.com/web`, middleware runs around `next(r)`, so the innermost middleware transforms the response body first and the outermost middleware runs last. Use `laravelpagespeed.PageSpeedPipeline{}` to run `pagespeed.DefaultPipeline()` in one middleware pass with the seven cascade-preserving transforms:
 
-1. `InlineCSS`
-2. `ElideAttributes`
-3. `InsertDNSPrefetch`
-4. `RemoveComments`
-5. `TrimURLs`
-6. `RemoveQuotes`
-7. `CollapseWhitespace`
-8. `DeferJavascript`
+1. `ElideAttributes`
+2. `InsertDNSPrefetch`
+3. `RemoveComments`
+4. `TrimURLs`
+5. `RemoveQuotes`
+6. `CollapseWhitespace`
+7. `DeferJavascript`
 
-To customize the subset or order, construct `pagespeed.NewPipeline(...)` and pass `&pipeline` to `laravelpagespeed.PageSpeedPipeline{Pipeline: &pipeline}`.
+`InlineCSS` is opt-in because moving inline `style="..."` attributes into a `<style>` class rule lowers their CSS cascade precedence relative to stylesheet selectors. To include `InlineCSS`, pass `full := pagespeed.FullPipeline()` (which prepends `TransformInlineCSS` before the seven stages above) or a custom `pagespeed.NewPipeline(...)` to `laravelpagespeed.PageSpeedPipeline{Pipeline: &full}`. When a custom `Pipeline` configures `WithLimits`, `PageSpeedPipeline` enforces the stricter of the pipeline limit and `Config.MaxResponseBytes`.
 
 ## Transform reference
 
@@ -55,10 +54,10 @@ To customize the subset or order, construct `pagespeed.NewPipeline(...)` and pas
 
 ### TrimURLs
 
-- **Core:** `pagespeed.TrimURLs(html)`
+- **Core:** `pagespeed.TrimURLs(html)`, `pagespeed.TrimURLsForHTTPS(html)`, `pagespeed.TrimURLsWithOptions(html, limits, opts)`
 - **Middleware:** `laravelpagespeed.TrimURLs{}`
-- **What it does:** Strips `http:` and `https:` from exact `src`, `href`, and `action` attributes inside HTML start tags when the value begins with `http://` or `https://`.
-- **What it preserves:** `xmlns`, `data-src`, `data-href`, non-hierarchical `http:` values, inline `<script>` and `<style>`, and text nodes.
+- **What it does:** Strips `http:` from exact `src`, `href`, and `action` attributes inside HTML start tags. Strips `https:` only when the document is known to be served over HTTPS (`TrimURLsForHTTPS`, `Pipeline.WithHTTPSDocument(true)`, or `r.IsSecure()` in middleware) and has no overriding non-HTTPS `<base href>`.
+- **What it preserves:** Explicit `https://` URLs on HTTP or unknown-scheme documents, `xmlns`, `data-src`, `data-href`, non-hierarchical `http:` values, inline `<script>` and `<style>`, and text nodes.
 
 ### RemoveQuotes
 

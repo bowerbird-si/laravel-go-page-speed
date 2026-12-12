@@ -20,7 +20,7 @@ go get github.com/bowerbird-si/laravel-go-page-speed
 
 ## Quick start
 
-Run all eight HTML transforms on a document string (verified in [`example_test.go`](../example_test.go)):
+Run the default cascade-preserving HTML pipeline on a document string (verified in [`example_test.go`](../example_test.go)). To also hoist inline `style` attributes with `InlineCSS`, call `pagespeed.FullPipeline()` instead:
 
 ```go
 package main
@@ -54,7 +54,8 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(strings.Contains(optimized, `<style>.page_speed_1{ color: red; padding: 10px; }</style>`))
+	fmt.Println(strings.Contains(optimized, `<link rel="dns-prefetch" href="//example.com">`))
+	fmt.Println(strings.Contains(optimized, `<form> <input type=text disabled> </form>`))
 }
 ```
 

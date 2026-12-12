@@ -52,7 +52,7 @@ id = "html.inline_css.safety"
 upstream = "InlineCss deterministic per-call class numbering, missing </head> guard, CSS value validation, and CSP/foreign-content guards"
 status = "diverged"
 core = false
-reason = "This port uses deterministic per-call class IDs (starting past any existing page_speed_N token), splices attributes in place without rebuilding unrelated attributes or promoting duplicate classes, skips foreign <svg>/<math> subtrees, leaves HTML unchanged when </head> is absent or when CSP distinguishes style-src-attr from style-src-elem, and leaves an inline style attribute in place if its value contains CSS structural characters, comments, entities, escapes, or closing tags."
+reason = "This port uses deterministic per-call class IDs (starting past any existing page_speed_N token), splices attributes in place without rebuilding unrelated attributes or promoting duplicate classes, skips foreign <svg>/<math> subtrees, leaves HTML unchanged when </head> is absent or when header or <meta> CSP distinguishes style-src-attr from style-src-elem, rejects braces, angle brackets, comments, entities, escapes, and bad-URL quotes everywhere before quote tracking, and makes InlineCSS opt-in (via FullPipeline or explicit middleware) because hoisting inline styles into class rules lowers CSS cascade precedence."
 tests = [
   "security_test.go::TestInlineCSSGuardsValuesClassesForeignSubtreesAndHead",
   "laravelpagespeed/middleware_test.go::TestAPIGuardsETagPolicyCircuitRouteScopeSlowPerfAndCSP",
@@ -98,7 +98,7 @@ id = "html.insert_dns_prefetch.host_validation"
 upstream = "InsertDNSPrefetch URL host validation, document-order discovery, and <head ...> tag parsing"
 status = "diverged"
 core = false
-reason = "This port validates extracted external URLs with strict RFC parsing (rejecting userinfo and non-hostname characters), collects hosts in single-pass document order, and inserts after any <head...> start tag with attributes."
+reason = "This port validates extracted external URLs with strict RFC parsing (rejecting userinfo, IPv6 zone identifiers, percent-encoded host characters, and non-hostname characters), HTML-escapes emitted href values, collects hosts in single-pass document order, and inserts after any <head...> start tag with attributes."
 tests = [
   "security_test.go::TestInsertDNSPrefetchRejectsMalformedAndUserinfoURLs",
 ]
@@ -142,7 +142,7 @@ id = "html.remove_comments.safety"
 upstream = "RemoveComments boundary preservation, CSS token/string protection, JS ASI line-terminator preservation, and non-JS <script> preservation"
 status = "diverged"
 core = false
-reason = "This port skips non-JavaScript <script> types (such as application/ld+json), never strips // inside <style>, preserves CSS token boundaries and JS ASI line terminators (including U+2028/U+2029), runs in linear time without per-comment lookahead, and keeps a boundary when removing a comment would join adjacent text into HTML or closing-tag markup."
+reason = "This port skips non-JavaScript <script> types (such as application/ld+json) and foreign <svg>/<math> subtrees (protecting CDATA boundaries), preserves JS comments containing HTML5 script-escape tokens (<!--, -->, <script, </script), never strips // inside <style>, preserves CSS token boundaries, Unicode ECMAScript identifier separators, and JS ASI line terminators (including U+2028/U+2029), runs in linear time without per-comment lookahead, and keeps a boundary when removing a comment would join adjacent text into HTML, CDATA, or closing-tag markup."
 tests = [
   "security_test.go::TestRemoveCommentsPreservesMarkupCSSTokensAndJSASI",
   "security_test.go::TestSkipPathAndAdversarialInputsScaleLinearly",
@@ -165,9 +165,10 @@ id = "html.trim_urls.tag_scope"
 upstream = "TrimUrls scoped to exact src, href, and action attributes in start tags with http(s):// values"
 status = "diverged"
 core = false
-reason = "This port only rewrites exact src, href, and action attributes inside HTML start tags whose value begins with http:// or https://, leaving data-src, data-href, non-hierarchical http: values, and text nodes untouched."
+reason = "This port only rewrites exact src, href, and action attributes inside HTML start tags (leaving data-src, data-href, non-hierarchical http: values, and text nodes untouched), and preserves explicit https:// URLs by default so HTTP documents are never downgraded; stripping https:// requires explicit HTTPS context (TrimURLsForHTTPS, Pipeline.WithHTTPSDocument(true), or r.IsSecure() in middleware) with no overriding non-HTTPS <base href>."
 tests = [
   "security_test.go::TestElideTrimQuotesAndDeferStayWithinHTMLStartTags",
+  "laravelpagespeed/middleware_test.go::TestPackageRegistersConfigDefaultsAndEnableFlagControlsProcessing",
 ]
 
 [[ability]]
@@ -230,7 +231,7 @@ id = "html.collapse_whitespace.rawtext_safety"
 upstream = "CollapseWhitespace preserves <script>, <style>, <xmp>, <plaintext>, and attribute whitespace with a single-pass scanner"
 status = "diverged"
 core = false
-reason = "This port uses golang.org/x/net/html single-pass tokenization and preserves whitespace verbatim inside <pre>, <code>, <textarea>, <xmp>, <plaintext>, <script>, <style>, <iframe>, <noembed>, <noframes>, <noscript>, and all HTML attributes."
+reason = "This port uses golang.org/x/net/html single-pass tokenization, runs RemoveComments first (so comments in JS/CSS are stripped while keeping script-escape tokens and ASI newlines), and preserves remaining whitespace verbatim inside <pre>, <code>, <textarea>, <xmp>, <plaintext>, <script>, <style>, <iframe>, <noembed>, <noframes>, <noscript>, and all HTML attributes."
 tests = [
   "security_test.go::TestCollapseWhitespacePreservesFormattedAndRawtextElements",
   "security_test.go::TestHTML5ScannerAlignmentProtectsRawtextEndTagsAndAttributes",
@@ -479,6 +480,7 @@ tests = [
   "security_test.go::TestAPIETagCacheCircuitBreakerAndHealthBehavior",
   "laravelpagespeed/middleware_test.go::TestAPIMiddlewaresWorkEndToEnd",
   "laravelpagespeed/middleware_test.go::TestAPIGuardsETagPolicyCircuitRouteScopeSlowPerfAndCSP",
+  "laravelpagespeed/middleware_test.go::TestCacheFreshnessRFC9111AndNonCanonicalHeadersAndSlowCircuit",
 ]
 
 [[ability]]
