@@ -204,10 +204,14 @@ func TestSkipsRoutesNonHTMLStreamsFilesDownloadsOptOutAndOversized(t *testing.T)
 				route.Middleware(mw).Get("/files/report.pdf", func(_ *web.Request) *web.Response {
 					return web.HTML(sampleHTML)
 				})
-				// JSON body contains actual <a href="http://..."> markup so removing
-				// the HTML Content-Type eligibility guard would mutate it and fail.
+				// Raw valid JSON containing literal unescaped <a href="http://..."> markup
+				// so removing the HTML Content-Type eligibility guard mutates it and fails.
 				route.Middleware(mw).Get("/json", func(_ *web.Request) *web.Response {
-					return web.JSON(map[string]string{"html": `<a href="http://example.com/x">x</a>`})
+					return &web.Response{
+						Status: http.StatusOK,
+						Header: http.Header{"Content-Type": {"application/json"}},
+						Body:   []byte(`{"html":"<a href=\"http://example.com/x\">x</a>"}`),
+					}
 				})
 				route.Middleware(mw).Get("/nil-html", func(_ *web.Request) *web.Response {
 					return &web.Response{
@@ -316,6 +320,19 @@ func TestSkipsRoutesNonHTMLStreamsFilesDownloadsOptOutAndOversized(t *testing.T)
 	smallPipeBody := client.Get("/pipeline-small-limit").AssertOK().Body
 	if !strings.Contains(smallPipeBody, "<!-- comment -->") {
 		t.Fatalf("custom Pipeline.WithLimits was ignored: %s", smallPipeBody)
+	}
+
+	// Negative Pipeline.Limits falls back to DefaultMaxInputBytes (2 MiB) even when Config.MaxResponseBytes is higher.
+	negPipe := pagespeed.DefaultPipeline().WithLimits(pagespeed.Limits{MaxInputBytes: -1})
+	bigCfg := laravelpagespeed.DefaultConfig()
+	bigCfg.MaxResponseBytes = pagespeed.DefaultMaxInputBytes + 1024
+	over2MiB := "<!DOCTYPE html><html><head><!-- big --></head><body>" + strings.Repeat("a", pagespeed.DefaultMaxInputBytes) + "</body></html>"
+	reqBig := web.NewRequest(newHTTPRequest(http.MethodGet, "/big-neg-limit"))
+	resBig := (laravelpagespeed.PageSpeedPipeline{Pipeline: &negPipe, Config: &bigCfg}).Handle(reqBig, func(_ *web.Request) *web.Response {
+		return web.HTML(over2MiB)
+	})
+	if string(resBig.Body) != over2MiB {
+		t.Fatal("negative Pipeline.Limits must fall back to DefaultMaxInputBytes (2 MiB)")
 	}
 
 	// Adapter MaxResponseBytes must short-circuit before running transforms (verified via zero debug metrics logs).
@@ -967,6 +984,95 @@ func TestCacheFreshnessRFC9111AndNonCanonicalHeadersAndSlowCircuit(t *testing.T)
 	})
 	if r3.Header.Get("X-Cache-Status") != "MISS" || string(r3.Body) == string(r1.Body) {
 		t.Fatalf("expected MISS after remaining freshness expired, got status=%q body=%q", r3.Header.Get("X-Cache-Status"), string(r3.Body))
+	}
+
+	// 1b. Upstream response delay (2s) added to Age: 59 against max-age=60 exceeds freshness -> NOT cached.
+	rDelay := runGet("/api/age-delay", func() *web.Response {
+		now = now.Add(2 * time.Second)
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header.Set("Cache-Control", "public, max-age=60")
+		res.Header.Set("Age", "59")
+		return res
+	})
+	if rDelay.Header.Get("X-Cache-Status") != "" {
+		t.Fatalf("response with Age 59 + 2s delay against max-age=60 must not be cached")
+	}
+
+	// 1c. Date + Expires freshness, s-maxage precedence, and configured TTL cap.
+	rDateExp := runGet("/api/date-expires", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header.Set("Date", now.Add(-10*time.Second).Format(http.TimeFormat))
+		res.Header.Set("Expires", now.Add(20*time.Second).Format(http.TimeFormat))
+		return res
+	})
+	if rDateExp.Header.Get("X-Cache-Status") != "MISS" {
+		t.Fatalf("expected Date+Expires response cached")
+	}
+	rDateExpHit := runGet("/api/date-expires", func() *web.Response { return web.JSON(map[string]int{"v": 999}) })
+	if rDateExpHit.Header.Get("X-Cache-Status") != "HIT" || rDateExpHit.Header.Get("Age") != "10" {
+		t.Fatalf("expected HIT with apparent Age 10, got status=%q age=%q", rDateExpHit.Header.Get("X-Cache-Status"), rDateExpHit.Header.Get("Age"))
+	}
+
+	rSMax := runGet("/api/s-maxage", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header.Set("Cache-Control", "public, max-age=600, s-maxage=5")
+		return res
+	})
+	if rSMax.Header.Get("X-Cache-Status") != "MISS" {
+		t.Fatalf("expected s-maxage cached")
+	}
+	now = now.Add(6 * time.Second)
+	rSMaxAfter := runGet("/api/s-maxage", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header.Set("Cache-Control", "public, max-age=600, s-maxage=5")
+		return res
+	})
+	if rSMaxAfter.Header.Get("X-Cache-Status") != "MISS" || string(rSMaxAfter.Body) == string(rSMax.Body) {
+		t.Fatalf("s-maxage=5 must take precedence over max-age=600")
+	}
+
+	// Configured TTL cap (300s) caps larger max-age (3600s).
+	rCap := runGet("/api/ttl-cap", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header.Set("Cache-Control", "public, max-age=3600")
+		return res
+	})
+	if rCap.Header.Get("X-Cache-Status") != "MISS" {
+		t.Fatalf("expected ttl-cap cached")
+	}
+	now = now.Add(301 * time.Second)
+	rCapAfter := runGet("/api/ttl-cap", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header.Set("Cache-Control", "public, max-age=3600")
+		return res
+	})
+	if rCapAfter.Header.Get("X-Cache-Status") != "MISS" || string(rCapAfter.Body) == string(rCap.Body) {
+		t.Fatalf("cfg.TTL=300s must cap max-age=3600s")
+	}
+
+	// Very old Expires with large Age must NOT underflow into a positive TTL.
+	rUnderflow := runGet("/api/expires-underflow", func() *web.Response {
+		res := web.JSON(map[string]int{"v": calls})
+		res.Header.Set("Date", now.Format(http.TimeFormat))
+		res.Header.Set("Expires", time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC).Format(http.TimeFormat))
+		res.Header.Set("Age", "999999999")
+		return res
+	})
+	if rUnderflow.Header.Get("X-Cache-Status") != "" {
+		t.Fatalf("ancient Expires + large Age must not underflow into cacheable TTL")
+	}
+
+	// Noncanonical request Vary header key must bypass cache rather than collide with canonical handler lookup.
+	varyCfg := cfg.Clone()
+	varyCfg.APICacheVaryHeaders = []string{"X-Tenant"}
+	varyMW := laravelpagespeed.APIResponseCache{Cache: cache, Config: &varyCfg}
+	reqLowerVary := web.NewRequest(newHTTPRequest(http.MethodGet, "/api/noncanon-vary"))
+	reqLowerVary.Header["x-tenant"] = []string{"alpha"}
+	rNonCanonReq := varyMW.Handle(reqLowerVary, func(_ *web.Request) *web.Response {
+		return web.JSON(map[string]string{"tenant": "default"})
+	})
+	if rNonCanonReq.Header.Get("X-Cache-Status") != "" {
+		t.Fatalf("noncanonical request Vary key must bypass cache")
 	}
 
 	// 2. Already expired Age (Age: 60, max-age=60) and invalid/past Expires must not be cached.

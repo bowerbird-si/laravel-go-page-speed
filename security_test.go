@@ -300,21 +300,22 @@ func TestRemoveCommentsPreservesMarkupCSSTokensAndJSASI(t *testing.T) {
 		t.Fatalf("comment removal created extra </script>: %s", outSplice)
 	}
 
-	// Unicode JS identifiers must stay separated across stripped block comments (typeof/**/π -> typeof π).
-	unicodeJS := `<!DOCTYPE html><html><body><script>var π = 3; var t = typeof/**/π;</script></body></html>`
-	outUni, err := pagespeed.RemoveComments(unicodeJS)
-	if err != nil {
-		t.Fatalf("RemoveComments unicode JS: %v", err)
-	}
-	if !strings.Contains(outUni, "typeof π;") {
-		t.Fatalf("Unicode JS identifier fused: %q", outUni)
-	}
-	outUniCollapse, err := pagespeed.CollapseWhitespace(unicodeJS)
-	if err != nil {
-		t.Fatalf("CollapseWhitespace unicode JS: %v", err)
-	}
-	if !strings.Contains(outUniCollapse, "typeof π;") {
-		t.Fatalf("CollapseWhitespace fused Unicode JS identifier: %q", outUniCollapse)
+	// Unicode JS identifiers (ID_Start, Other_ID_Start ℘, Letter_Number Ⅰ, Other_ID_Continue ·)
+	// must stay separated across stripped block comments in both RemoveComments and CollapseWhitespace.
+	unicodeJS := `<!DOCTYPE html><html><body><script>var π = 3; var t1 = typeof/**/π; var t2 = typeof/**/℘; var t3 = typeof/**/Ⅰ;</script></body></html>`
+	for name, fn := range map[string]func(string) (string, error){
+		"RemoveComments":     pagespeed.RemoveComments,
+		"CollapseWhitespace": pagespeed.CollapseWhitespace,
+	} {
+		outUni, err := fn(unicodeJS)
+		if err != nil {
+			t.Fatalf("%s unicode JS: %v", name, err)
+		}
+		for _, want := range []string{"typeof π;", "typeof ℘;", "typeof Ⅰ;"} {
+			if !strings.Contains(outUni, want) {
+				t.Fatalf("%s fused Unicode JS identifier (%q): %q", name, want, outUni)
+			}
+		}
 	}
 
 	// Foreign <svg> CDATA and <script> HTML escape-state transitions must preserve exact parsed DOM.
@@ -337,7 +338,7 @@ func TestRemoveCommentsPreservesMarkupCSSTokensAndJSASI(t *testing.T) {
 		return count
 	}
 
-	svgCDATA := `<!DOCTYPE html><html><body><svg><![CDATA[ ]<!-- x -->]> <marker-el>inert</marker-el> ]]></svg></body></html>`
+	svgCDATA := `<!DOCTYPE html><html><body><svg><![CDATA[ ]<!-- x -->]> <marker-el>inert</marker-el> ]]></svg><svg><script><![CDATA[/* keep svg script */ var a = 1;]]></script><style><![CDATA[/* keep svg style */]]></style></svg></body></html>`
 	for name, fn := range map[string]func(string) (string, error){
 		"RemoveComments":     pagespeed.RemoveComments,
 		"CollapseWhitespace": pagespeed.CollapseWhitespace,
@@ -348,6 +349,9 @@ func TestRemoveCommentsPreservesMarkupCSSTokensAndJSASI(t *testing.T) {
 		}
 		if countElements(outSVG, "marker-el") != countElements(svgCDATA, "marker-el") {
 			t.Fatalf("%s changed SVG CDATA parsing boundary:\nin:  %s\nout: %s", name, svgCDATA, outSVG)
+		}
+		if !strings.Contains(outSVG, "/* keep svg script */") || !strings.Contains(outSVG, "/* keep svg style */") {
+			t.Fatalf("%s altered foreign SVG rawtext content: %s", name, outSVG)
 		}
 	}
 
@@ -456,9 +460,14 @@ func TestElideTrimQuotesAndDeferStayWithinHTMLStartTags(t *testing.T) {
 			t.Fatalf("TrimURLsForHTTPS expected %q in %s", want, trimHTTPSOut)
 		}
 	}
-	baseHTTP := `<!DOCTYPE html><html><head><base href="http://legacy.example/"></head><body><form action="https://secure.example/pay"></form></body></html>`
-	if gotBase, err := pagespeed.TrimURLsForHTTPS(baseHTTP); err != nil || !strings.Contains(gotBase, `action="https://secure.example/pay"`) {
-		t.Fatalf("non-HTTPS <base href> must preserve https:// URLs: got (%q, %v)", gotBase, err)
+	for _, baseDoc := range []string{
+		`<!DOCTYPE html><html><head><base href="http://legacy.example/"></head><body><form action="https://secure.example/pay"></form></body></html>`,
+		`<!DOCTYPE html><html><head><base href="&#x68;ttp://legacy.example/"></head><body><form action="https://secure.example/pay"></form></body></html>`,
+		`<!DOCTYPE html><html><head><base href="https://same.example/"></head><body><form action="https://secure.example/pay"></form></body></html>`,
+	} {
+		if gotBase, err := pagespeed.TrimURLsForHTTPS(baseDoc); err != nil || !strings.Contains(gotBase, `action="https://secure.example/pay"`) {
+			t.Fatalf("<base href> must preserve https:// URLs: got (%q, %v)", gotBase, err)
+		}
 	}
 
 	quotesIn := `<!DOCTYPE html><html><body>` +

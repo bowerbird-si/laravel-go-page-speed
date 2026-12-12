@@ -313,13 +313,13 @@ func isSafeInlineCSSValue(css string) bool {
 		}
 		switch c {
 		case '\'':
-			// Reject quotes appearing partway through an unquoted url(...) token.
-			if parenDepth > 0 && i > 0 && !isHTMLSpace(css[i-1]) && css[i-1] != '(' && css[i-1] != ',' && css[i-1] != ':' {
+			// Reject quotes appearing mid-token inside parentheses (such as unquoted url(...)).
+			if parenDepth > 0 && i > 0 && !isHTMLSpace(css[i-1]) && css[i-1] != '(' {
 				return false
 			}
 			inSingle = true
 		case '"':
-			if parenDepth > 0 && i > 0 && !isHTMLSpace(css[i-1]) && css[i-1] != '(' && css[i-1] != ',' && css[i-1] != ':' {
+			if parenDepth > 0 && i > 0 && !isHTMLSpace(css[i-1]) && css[i-1] != '(' {
 				return false
 			}
 			inDouble = true

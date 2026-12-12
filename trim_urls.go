@@ -55,7 +55,9 @@ func TrimURLsWithOptions(input string, limits Limits, opts TrimURLsOptions) (str
 
 	tokens := scanHTML(input)
 
-	allowHTTPS := opts.AllowHTTPS && !hasNonHTTPSBaseHref(input, tokens)
+	// Conservatively retain explicit https:// URLs whenever any <base href=...>
+	// element is present, avoiding entity/whitespace base-URL parser divergences.
+	allowHTTPS := opts.AllowHTTPS && !hasBaseHref(input, tokens)
 
 	var out strings.Builder
 	out.Grow(len(input))
@@ -97,42 +99,17 @@ func TrimURLsWithOptions(input string, limits Limits, opts TrimURLsOptions) (str
 	return out.String(), nil
 }
 
-// hasNonHTTPSBaseHref reports whether the document declares a <base href="...">
-// with an explicit scheme other than https (for example http://...), which would
-// cause protocol-relative "//" URLs to resolve over that scheme instead of HTTPS.
-func hasNonHTTPSBaseHref(input string, tokens []htmlToken) bool {
+// hasBaseHref reports whether the document contains any <base> start tag with
+// an href attribute.
+func hasBaseHref(input string, tokens []htmlToken) bool {
 	for _, tok := range tokens {
 		if tok.kind != tokenStartTag || !equalASCIIFold(input[tok.nameStart:tok.nameEnd], "base") {
 			continue
 		}
 		for _, attr := range tok.attrs {
-			if !attr.hasValue || !equalASCIIFold(input[attr.nameStart:attr.nameEnd], "href") {
-				continue
+			if equalASCIIFold(input[attr.nameStart:attr.nameEnd], "href") {
+				return true
 			}
-			href := strings.TrimSpace(input[attr.valStart:attr.valEnd])
-			if hasPrefixASCIIFold([]byte(href), "https://") {
-				return false
-			}
-			if strings.HasPrefix(href, "//") || strings.HasPrefix(href, "/") || !hasExplicitScheme(href) {
-				return false
-			}
-			return true
-		}
-	}
-	return false
-}
-
-func hasExplicitScheme(raw string) bool {
-	for i := range len(raw) {
-		c := raw[i]
-		if c == ':' {
-			return i > 0
-		}
-		if i == 0 && !isASCIIAlpha(c) {
-			return false
-		}
-		if !(isASCIIAlnum(c) || c == '+' || c == '-' || c == '.') {
-			return false
 		}
 	}
 	return false

@@ -26,12 +26,18 @@ func NewLimits(maxInputBytes int) Limits {
 	return Limits{MaxInputBytes: maxInputBytes}
 }
 
+// EffectiveMax returns the effective byte limit, applying [DefaultMaxInputBytes]
+// when [Limits.MaxInputBytes] is negative.
+func (l Limits) EffectiveMax() int {
+	if l.MaxInputBytes < 0 {
+		return DefaultMaxInputBytes
+	}
+	return l.MaxInputBytes
+}
+
 // CheckLen verifies that length does not exceed the configured maximum.
 func (l Limits) CheckLen(length int) error {
-	limit := l.MaxInputBytes
-	if limit < 0 {
-		limit = DefaultMaxInputBytes
-	}
+	limit := l.EffectiveMax()
 	if length > limit {
 		return &InputTooLargeError{Actual: length, Max: limit}
 	}

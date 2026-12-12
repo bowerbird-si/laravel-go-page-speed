@@ -358,6 +358,12 @@ func (m APIResponseCache) Handle(r *web.Request, next web.Next) *web.Response {
 	if requestBypassesCache(r) {
 		return next(r)
 	}
+	// Bypass caching if any Vary-relevant request header is stored under a
+	// noncanonical map key (since downstream handlers using Header.Get only see
+	// canonical keys, which could otherwise split handler vs cache key views).
+	if hasNonCanonicalVaryKey(r.Header, cacheCfg.VaryHeaders) {
+		return next(r)
+	}
 
 	hasCreds := hasRequestCredentials(r)
 	userID, hasUser := resolveCacheUserID(r)
@@ -412,12 +418,14 @@ func (m APIResponseCache) Handle(r *web.Request, next web.Next) *web.Response {
 		cache.RecordMiss()
 	}
 
+	requestTime := cache.Now()
 	res := next(r)
+	responseTime := cache.Now()
 	if res == nil || res.Body == nil || len(res.Body) > cfg.MaxResponseBytes {
 		return res
 	}
 
-	remainingTTL, initialAge, ok := cacheableResponseFreshness(res, cacheCfg, cacheCfg.PerUser && hasUser, cache.Now())
+	remainingTTL, initialAge, ok := cacheableResponseFreshness(res, cacheCfg, cacheCfg.PerUser && hasUser, requestTime, responseTime)
 	if !ok {
 		return res
 	}
@@ -683,10 +691,30 @@ func resolveCacheUserID(r *web.Request) (string, bool) {
 	return "", false
 }
 
+func hasNonCanonicalVaryKey(h http.Header, varyHeaders []string) bool {
+	if len(h) == 0 {
+		return false
+	}
+	for k := range h {
+		if k == http.CanonicalHeaderKey(k) {
+			continue
+		}
+		if strings.EqualFold(k, "Origin") {
+			return true
+		}
+		for _, v := range varyHeaders {
+			if strings.EqualFold(k, strings.TrimSpace(v)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // cacheableResponseFreshness enforces RFC 9111 storage rules and computes
 // (remainingFreshness, initialAge, cacheable) accounting for upstream Age,
-// Date, Expires, s-maxage, max-age, and cfg.TTL.
-func cacheableResponseFreshness(res *web.Response, cfg pagespeed.APICacheConfig, perUserWithID bool, now time.Time) (time.Duration, time.Duration, bool) {
+// response delay, Date, Expires, s-maxage, max-age, and cfg.TTL.
+func cacheableResponseFreshness(res *web.Response, cfg pagespeed.APICacheConfig, perUserWithID bool, requestTime, responseTime time.Time) (time.Duration, time.Duration, bool) {
 	status := cmp.Or(res.Status, http.StatusOK)
 	if status != http.StatusOK {
 		return 0, 0, false
@@ -758,10 +786,18 @@ func cacheableResponseFreshness(res *web.Response, cfg pagespeed.APICacheConfig,
 	}
 
 	var apparentAge time.Duration
-	if hasDate && now.After(dateVal) {
-		apparentAge = now.Sub(dateVal)
+	if hasDate && responseTime.After(dateVal) {
+		apparentAge = responseTime.Sub(dateVal)
 	}
-	initialAge := max(apparentAge, ageHeader)
+	var responseDelay time.Duration
+	if responseTime.After(requestTime) {
+		responseDelay = responseTime.Sub(requestTime)
+	}
+	if ageHeader > time.Duration(math.MaxInt64)-responseDelay {
+		return 0, 0, false
+	}
+	correctedAgeValue := ageHeader + responseDelay
+	initialAge := max(apparentAge, correctedAgeValue)
 
 	var (
 		hasSMaxAge bool
@@ -814,9 +850,13 @@ func cacheableResponseFreshness(res *web.Response, cfg pagespeed.APICacheConfig,
 			// RFC 9111 §5.3: invalid Expires (e.g. "0" or "-1") means already expired.
 			return 0, 0, false
 		}
-		ref := now
+		ref := responseTime
 		if hasDate {
 			ref = dateVal
+		}
+		// Guard before subtraction so very old Expires timestamps cannot underflow.
+		if !expTime.After(ref) {
+			return 0, 0, false
 		}
 		freshness = expTime.Sub(ref)
 	default:
@@ -827,10 +867,10 @@ func cacheableResponseFreshness(res *web.Response, cfg pagespeed.APICacheConfig,
 		freshness = cfg.TTL
 	}
 
-	remaining := freshness - initialAge
-	if remaining <= 0 {
+	if freshness <= 0 || freshness <= initialAge {
 		return 0, 0, false
 	}
+	remaining := freshness - initialAge
 	return remaining, initialAge, true
 }
 

@@ -102,6 +102,12 @@ func RemoveCommentsWithLimits(input string, limits Limits) (string, error) {
 
 		case tokenRawText:
 			raw := input[tok.start:tok.end]
+			// Inside foreign <svg>/<math> subtrees, rawtext elements may contain
+			// literal CDATA sections; preserve them verbatim.
+			if foreignDepth > 0 {
+				out.WriteString(raw)
+				continue
+			}
 			switch tok.rawKind {
 			case rawStyle:
 				out.WriteString(stripCSSComments(raw))
@@ -614,11 +620,16 @@ func isJSIdentRune(r rune) bool {
 	if r < utf8.RuneSelf {
 		return isJSIdentPart(byte(r)) || r == '\\'
 	}
+	// ECMAScript IdentifierStart / IdentifierPart: Unicode ID_Start, ID_Continue,
+	// Letter_Number (Nl), Other_ID_Start (e.g. U+2118 ℘), Other_ID_Continue, ZWNJ, ZWJ.
 	return unicode.IsLetter(r) ||
 		unicode.IsDigit(r) ||
+		unicode.Is(unicode.Nl, r) ||
 		unicode.Is(unicode.Mn, r) ||
 		unicode.Is(unicode.Mc, r) ||
 		unicode.Is(unicode.Pc, r) ||
+		unicode.Is(unicode.Other_ID_Start, r) ||
+		unicode.Is(unicode.Other_ID_Continue, r) ||
 		r == '\u200C' ||
 		r == '\u200D'
 }

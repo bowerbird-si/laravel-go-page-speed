@@ -183,8 +183,13 @@ func applyHTMLTransforms(
 	}
 
 	effectiveMax := cfg.MaxResponseBytes
-	if customLimit != nil && customLimit.MaxInputBytes >= 0 && customLimit.MaxInputBytes < effectiveMax {
-		effectiveMax = customLimit.MaxInputBytes
+	if effectiveMax < 0 {
+		effectiveMax = DefaultMaxResponseBytes
+	}
+	if customLimit != nil {
+		if pipeMax := customLimit.EffectiveMax(); pipeMax < effectiveMax {
+			effectiveMax = pipeMax
+		}
 	}
 	if len(res.Body) > effectiveMax {
 		return res
