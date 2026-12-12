@@ -6,6 +6,19 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
+Requires Go 1.27+ and `go.laravel.com` v0.3.0 (for `laravelpagespeed`).
+
 ### Added
 
-- The package scaffold.
+- Framework-free root package `pagespeed` (`github.com/bowerbird-si/laravel-go-page-speed`) built on `golang.org/x/net/html` with zero `go.laravel.com` dependencies (32-bit `GOARCH=386` clean):
+  - All eight HTML optimization transforms (`InlineCSS`, `ElideAttributes`, `InsertDNSPrefetch`, `RemoveComments`, `TrimURLs` / `TrimURLsForHTTPS`, `RemoveQuotes`, `CollapseWhitespace`, `DeferJavascript`) with `WithLimits` variants, cascade-safe `DefaultPipeline()` (7 stages), opt-in `FullPipeline()` (all 8 stages), and configurable `Limits` (2 MiB default).
+  - HTML5 void element list (`VoidElements`), byte formatter (`FormatBytes`), 35 default skip patterns (`DefaultSkipPatterns`, `ShouldSkipPath`), HTTP/CSP eligibility helpers (`IsHTMLEligible`, `IsAPITransformEligible`, `CSPAllowsInlineCSSHoist`, `HasMetaCSPHashes`, `MetaCSPAllowsInlineCSSHoist`), and RFC 9111 `Cache-Control` directive parsing.
+  - API primitives: `MinifyJSON`, RFC 9110 `ComputeETag`/`ETagMatches`/`ETagMatchesHeaders`, `BuildAPISecurityHeaders`, pure-Go gzip compression (`AcceptsGzip`, `CompressGzip`), bounded in-memory `ResponseCache` with dynamic path tagging and `Connection`-nominated hop-by-hop stripping, bounded generation-fenced `CircuitBreaker`, and cached `HealthChecker` with pluggable `HealthProbe` functions.
+- Laravel for Go v0.3.0 adapter (`github.com/bowerbird-si/laravel-go-page-speed/laravelpagespeed`):
+  - `Config`, `DefaultConfig`, `ConfigFromEnv(*config.Env)`, `Package` (`laravelpagespeed.New`), and application-scoped `Service` (`From`, `WithService`).
+  - All eight HTML middlewares plus `PageSpeedPipeline`, per-request opt-out (`MarkSkipPageSpeed`, `WithSkipPageSpeed`), and `APP_DEBUG` performance metric logging via `slog`.
+  - All eight API middlewares (`MinifyJSON`, `APIETag`, `APISecurityHeaders`, `APIResponseCompression`, `APIPerformanceHeaders` with `RecordQueries`/`IncrementQueries`, `APIResponseCache` with RFC 9111 freshness and `auth.ID` / `WithCacheUserID` isolation, `APICircuitBreaker`, and `APIHealthCheck`).
+  - Streamed, file, download, proxy, and wrapped `http.Handler` responses (`res.Body == nil`) are skipped without buffering by all body-processing middlewares.
+- Full parity matrix (`parity.toml`: `full` across 42 shared abilities — 25 covered, 17 deliberate divergences — and 88 shared PHP fixtures from `renatomarinho/laravel-page-speed` v4.4.4), Go native fuzz targets with committed corpora, threat model (`design/threat-model.md`), and user documentation in `docs/` (`docs/migrating-from-php.md` details every difference from PHP).
