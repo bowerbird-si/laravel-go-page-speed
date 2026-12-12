@@ -60,11 +60,11 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-page-speed/blob/main/
 <!-- kit:compatibility -->
 | Module | Framework | Lowest supported | Latest tested | Go |
 | --- | --- | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-page-speed` | none | — | — | 1.27 |
+| `github.com/bowerbird-si/laravel-go-page-speed` | `go.laravel.com` v0.3.0 | v0.3.0 | v0.3.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-31 tests · 88 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
+40 tests · 88 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
