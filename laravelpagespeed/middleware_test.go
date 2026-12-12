@@ -348,7 +348,11 @@ func TestAPIMiddlewaresWorkEndToEnd(t *testing.T) {
 				})
 
 				route.Middleware(laravelpagespeed.APIETag{}).Get("/api/etag", func(_ *web.Request) *web.Response {
-					return web.JSON(map[string]any{"id": 1, "name": "Test"})
+					type payload struct {
+						ID   int    `json:"id"`
+						Name string `json:"name"`
+					}
+					return web.JSON(payload{ID: 1, Name: "Test"})
 				})
 
 				route.Middleware(laravelpagespeed.APISecurityHeaders{}).Get("/api/secure", func(_ *web.Request) *web.Response {
