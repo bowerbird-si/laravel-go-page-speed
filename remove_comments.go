@@ -33,6 +33,10 @@ func RemoveComments(input string) (string, error) {
 
 // RemoveCommentsWithLimits runs [RemoveComments] with explicit resource [Limits].
 func RemoveCommentsWithLimits(input string, limits Limits) (string, error) {
+	return removeComments(input, limits, 0)
+}
+
+func removeComments(input string, limits Limits, maxHTMLTokens int) (string, error) {
 	if err := limits.CheckLen(len(input)); err != nil {
 		return "", err
 	}
@@ -40,7 +44,7 @@ func RemoveCommentsWithLimits(input string, limits Limits) (string, error) {
 		return "", nil
 	}
 
-	tokens, err := scanHTML(input, limits.MaxHTMLTokens)
+	tokens, err := scanHTML(input, maxHTMLTokens)
 	if err != nil {
 		return "", err
 	}

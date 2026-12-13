@@ -20,6 +20,10 @@ func DeferJavascript(input string) (string, error) {
 
 // DeferJavascriptWithLimits runs [DeferJavascript] with explicit resource [Limits].
 func DeferJavascriptWithLimits(input string, limits Limits) (string, error) {
+	return deferJavascript(input, limits, 0)
+}
+
+func deferJavascript(input string, limits Limits, maxHTMLTokens int) (string, error) {
 	if err := limits.CheckLen(len(input)); err != nil {
 		return "", err
 	}
@@ -27,7 +31,7 @@ func DeferJavascriptWithLimits(input string, limits Limits) (string, error) {
 		return input, nil
 	}
 
-	tokens, err := scanHTML(input, limits.MaxHTMLTokens)
+	tokens, err := scanHTML(input, maxHTMLTokens)
 	if err != nil {
 		return "", err
 	}

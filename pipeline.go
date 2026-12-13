@@ -50,23 +50,27 @@ func (t Transform) String() string {
 
 // Apply runs the transform on input under limits.
 func (t Transform) Apply(input string, limits Limits) (string, error) {
+	return t.applyWithTokenBudget(input, limits, 0, false)
+}
+
+func (t Transform) applyWithTokenBudget(input string, limits Limits, maxHTMLTokens int, allowHTTPS bool) (string, error) {
 	switch t {
 	case TransformInlineCSS:
-		return InlineCSSWithLimits(input, limits)
+		return inlineCSS(input, limits, maxHTMLTokens)
 	case TransformElideAttributes:
-		return ElideAttributesWithLimits(input, limits)
+		return elideAttributes(input, limits, maxHTMLTokens)
 	case TransformInsertDNSPrefetch:
-		return InsertDNSPrefetchWithLimits(input, limits)
+		return insertDNSPrefetch(input, limits, maxHTMLTokens)
 	case TransformRemoveComments:
-		return RemoveCommentsWithLimits(input, limits)
+		return removeComments(input, limits, maxHTMLTokens)
 	case TransformTrimURLs:
-		return TrimURLsWithLimits(input, limits)
+		return trimURLs(input, limits, TrimURLsOptions{AllowHTTPS: allowHTTPS}, maxHTMLTokens)
 	case TransformRemoveQuotes:
-		return RemoveQuotesWithLimits(input, limits)
+		return removeQuotes(input, limits, maxHTMLTokens)
 	case TransformCollapseWhitespace:
-		return CollapseWhitespaceWithLimits(input, limits)
+		return collapseWhitespace(input, limits, maxHTMLTokens)
 	case TransformDeferJavascript:
-		return DeferJavascriptWithLimits(input, limits)
+		return deferJavascript(input, limits, maxHTMLTokens)
 	default:
 		if err := limits.CheckLen(len(input)); err != nil {
 			return "", err
@@ -102,6 +106,7 @@ type Pipeline struct {
 	transforms    []Transform
 	limits        Limits
 	httpsDocument bool
+	maxHTMLTokens int
 }
 
 // DefaultPipeline returns a [Pipeline] containing the seven cascade-preserving
@@ -141,6 +146,24 @@ func (p Pipeline) WithLimits(limits Limits) Pipeline {
 	return p
 }
 
+// WithMaxHTMLTokens returns a copy of p with an opt-in per-pass HTML tokenizer
+// token budget. Non-positive values disable the token cap (the v0.1.x default);
+// pass a positive value such as [DefaultMaxHTMLTokens] to return
+// [ErrTooManyHTMLTokens] when an HTML pass exceeds that count.
+func (p Pipeline) WithMaxHTMLTokens(maxHTMLTokens int) Pipeline {
+	if maxHTMLTokens < 0 {
+		maxHTMLTokens = 0
+	}
+	p.maxHTMLTokens = maxHTMLTokens
+	return p
+}
+
+// MaxHTMLTokens returns the per-pass HTML token budget configured on p, or 0
+// when no token cap is enabled.
+func (p Pipeline) MaxHTMLTokens() int {
+	return p.maxHTMLTokens
+}
+
 // WithHTTPSDocument returns a copy of p configured with whether the document is
 // served over HTTPS. When true, [TransformTrimURLs] may also strip "https:" into
 // protocol-relative "//" URLs (unless an overriding non-HTTPS <base href> exists).
@@ -172,11 +195,7 @@ func (p Pipeline) Run(input string) (string, error) {
 	current := input
 	var err error
 	for _, t := range p.transforms {
-		if t == TransformTrimURLs {
-			current, err = TrimURLsWithOptions(current, p.limits, TrimURLsOptions{AllowHTTPS: p.httpsDocument})
-		} else {
-			current, err = t.Apply(current, p.limits)
-		}
+		current, err = t.applyWithTokenBudget(current, p.limits, p.maxHTMLTokens, p.httpsDocument)
 		if err != nil {
 			return "", err
 		}

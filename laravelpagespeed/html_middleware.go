@@ -147,11 +147,11 @@ func (m PageSpeedPipeline) Handle(r *web.Request, next web.Next) *web.Response {
 		lim := pipeline.Limits()
 		customLimit = &lim
 	}
-	return applyHTMLTransforms(r, next, m.Config, "PageSpeedPipeline", pipeline.Transforms(), customLimit)
+	return applyHTMLTransforms(r, next, m.Config, "PageSpeedPipeline", pipeline.Transforms(), customLimit, pipeline.MaxHTMLTokens())
 }
 
 func applySingleHTMLTransform(r *web.Request, next web.Next, override *Config, transform pagespeed.Transform) *web.Response {
-	return applyHTMLTransforms(r, next, override, transform.String(), []pagespeed.Transform{transform}, nil)
+	return applyHTMLTransforms(r, next, override, transform.String(), []pagespeed.Transform{transform}, nil, 0)
 }
 
 func applyHTMLTransforms(
@@ -161,6 +161,7 @@ func applyHTMLTransforms(
 	middlewareName string,
 	transforms []pagespeed.Transform,
 	customLimit *pagespeed.Limits,
+	maxHTMLTokens int,
 ) *web.Response {
 	ctx, flag := ensureSkipFlag(r.Context())
 	req := r.WithContext(ctx)
@@ -212,9 +213,6 @@ func applyHTMLTransforms(
 		pagespeed.MetaCSPAllowsInlineCSSHoist(htmlStr)
 
 	limits := pagespeed.NewLimits(effectiveMax)
-	if customLimit != nil && customLimit.MaxHTMLTokens > 0 {
-		limits.MaxHTMLTokens = customLimit.MaxHTMLTokens
-	}
 	current := htmlStr
 	origLen := len(res.Body)
 	ranAny := false
@@ -227,7 +225,13 @@ func applyHTMLTransforms(
 			updated string
 			err     error
 		)
-		if t == pagespeed.TransformTrimURLs {
+		if maxHTMLTokens > 0 {
+			updated, err = pagespeed.NewPipeline(t).
+				WithLimits(limits).
+				WithHTTPSDocument(req.IsSecure()).
+				WithMaxHTMLTokens(maxHTMLTokens).
+				Run(current)
+		} else if t == pagespeed.TransformTrimURLs {
 			updated, err = pagespeed.TrimURLsWithOptions(current, limits, pagespeed.TrimURLsOptions{
 				AllowHTTPS: req.IsSecure(),
 			})

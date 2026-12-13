@@ -11,7 +11,7 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 ### Fixed
 
 - A successful API cache tag invalidation now fences in-flight GET fills so they cannot restore a stale response.
-- Added opt-in HTML token budgeting via `Limits.MaxHTMLTokens` (`Limits.WithMaxHTMLTokens`, recommended ceiling `DefaultMaxHTMLTokens` = 131,072) and `ErrTooManyHTMLTokens`, keeping `MaxHTMLTokens` disabled by default in `0.1.x` to preserve `0.1.0` compatibility.
+- Added opt-in HTML token budgeting via `Pipeline.WithMaxHTMLTokens` / `Pipeline.MaxHTMLTokens` (recommended ceiling `DefaultMaxHTMLTokens` = 131,072) and `ErrTooManyHTMLTokens`, keeping `Limits` unchanged and token budgeting disabled by default in `0.1.x` to preserve `0.1.0` compatibility.
 - Concurrent health cache misses share one probe pass. Canceling a caller releases its wait, shared probes keep running while other callers remain, and an abandoned probe pass stays accounted for until its goroutine exits.
 - Added regression coverage for the Laravel adapter's early response size check before HTML inspection.
 

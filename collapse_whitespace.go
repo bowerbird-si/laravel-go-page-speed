@@ -24,6 +24,10 @@ func CollapseWhitespace(input string) (string, error) {
 
 // CollapseWhitespaceWithLimits runs [CollapseWhitespace] with explicit resource [Limits].
 func CollapseWhitespaceWithLimits(input string, limits Limits) (string, error) {
+	return collapseWhitespace(input, limits, 0)
+}
+
+func collapseWhitespace(input string, limits Limits, maxHTMLTokens int) (string, error) {
 	if err := limits.CheckLen(len(input)); err != nil {
 		return "", err
 	}
@@ -31,12 +35,12 @@ func CollapseWhitespaceWithLimits(input string, limits Limits) (string, error) {
 		return input, nil
 	}
 
-	withoutComments, err := RemoveCommentsWithLimits(input, limits)
+	withoutComments, err := removeComments(input, limits, maxHTMLTokens)
 	if err != nil {
 		return "", err
 	}
 
-	tokens, err := scanHTML(withoutComments, limits.MaxHTMLTokens)
+	tokens, err := scanHTML(withoutComments, maxHTMLTokens)
 	if err != nil {
 		return "", err
 	}

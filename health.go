@@ -157,7 +157,9 @@ func (hc *HealthChecker) WithProbe(name string, probe HealthProbe) *HealthChecke
 	hc.mu.Lock()
 	defer hc.mu.Unlock()
 	hc.cached = nil
-	hc.flight = nil // Existing callers may finish, but their report cannot refill the cache.
+	if hc.flight != nil && !hc.flight.abandoned {
+		hc.flight = nil // Existing callers may finish, but their report cannot refill the cache.
+	}
 	for i := range hc.probes {
 		if hc.probes[i].name == name {
 			hc.probes[i].probe = probe

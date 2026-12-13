@@ -16,6 +16,10 @@ func ElideAttributes(input string) (string, error) {
 
 // ElideAttributesWithLimits runs [ElideAttributes] with explicit resource [Limits].
 func ElideAttributesWithLimits(input string, limits Limits) (string, error) {
+	return elideAttributes(input, limits, 0)
+}
+
+func elideAttributes(input string, limits Limits, maxHTMLTokens int) (string, error) {
 	if err := limits.CheckLen(len(input)); err != nil {
 		return "", err
 	}
@@ -25,7 +29,7 @@ func ElideAttributesWithLimits(input string, limits Limits) (string, error) {
 		return input, nil
 	}
 
-	tokens, err := scanHTML(input, limits.MaxHTMLTokens)
+	tokens, err := scanHTML(input, maxHTMLTokens)
 	if err != nil {
 		return "", err
 	}

@@ -19,16 +19,18 @@ func TestHTMLTokenBudgetRejectsTagDenseInput(t *testing.T) {
 		t.Fatalf("test input must be within the byte limit: %v", err)
 	}
 
-	// Default limits preserve v0.1.0 behavior (no token cap unless configured).
+	// Default limits and positional Limits literals preserve v0.1.0 behavior.
+	_ = pagespeed.Limits{4096}
 	if got, err := pagespeed.CollapseWhitespace(overLimit); err != nil || got != overLimit {
 		t.Fatalf("default limits must preserve v0.1.0 acceptance: returned %d bytes, err = %v", len(got), err)
 	}
 
-	limits := pagespeed.DefaultLimits().WithMaxHTMLTokens(pagespeed.DefaultMaxHTMLTokens)
-	if got, err := pagespeed.CollapseWhitespaceWithLimits(atLimit, limits); err != nil || got != atLimit {
+	pipe := pagespeed.NewPipeline(pagespeed.TransformCollapseWhitespace).
+		WithMaxHTMLTokens(pagespeed.DefaultMaxHTMLTokens)
+	if got, err := pipe.Run(atLimit); err != nil || got != atLimit {
 		t.Fatalf("transform at the token boundary returned %d bytes, err = %v", len(got), err)
 	}
-	if got, err := pagespeed.CollapseWhitespaceWithLimits(overLimit, limits); !errors.Is(err, pagespeed.ErrTooManyHTMLTokens) || got != "" {
+	if got, err := pipe.Run(overLimit); !errors.Is(err, pagespeed.ErrTooManyHTMLTokens) || got != "" {
 		t.Fatalf("transform over the token budget returned %d bytes, err = %v", len(got), err)
 	}
 }
@@ -43,7 +45,7 @@ func TestMetaCSPDetectionBeyondHTMLTokenBudget(t *testing.T) {
 
 func TestScannerTagDenseAllocations(t *testing.T) {
 	// Measure allocations on a 64 KiB tag-dense HTML document (21,845 <b> tokens)
-	// both uncapped and with a strict MaxHTMLTokens budget.
+	// both uncapped and with a strict Pipeline.WithMaxHTMLTokens budget.
 	const tagCount = 21845
 	doc := "<html>" + strings.Repeat("<b>", tagCount) + "</html>"
 
@@ -55,11 +57,12 @@ func TestScannerTagDenseAllocations(t *testing.T) {
 			}
 		}
 	})
-	cappedLimits := pagespeed.DefaultLimits().WithMaxHTMLTokens(1024)
+	cappedPipe := pagespeed.NewPipeline(pagespeed.TransformCollapseWhitespace).
+		WithMaxHTMLTokens(1024)
 	capped := testing.Benchmark(func(b *testing.B) {
 		b.ReportAllocs()
 		for range b.N {
-			if _, err := pagespeed.CollapseWhitespaceWithLimits(doc, cappedLimits); !errors.Is(err, pagespeed.ErrTooManyHTMLTokens) {
+			if _, err := cappedPipe.Run(doc); !errors.Is(err, pagespeed.ErrTooManyHTMLTokens) {
 				b.Fatalf("capped scan returned %v, want ErrTooManyHTMLTokens", err)
 			}
 		}

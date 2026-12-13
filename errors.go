@@ -10,7 +10,7 @@ import (
 var ErrInputTooLarge = errors.New("pagespeed: input exceeds maximum allowed byte size")
 
 // ErrTooManyHTMLTokens is returned when an HTML transform's scanner exceeds
-// a positive [Limits.MaxHTMLTokens].
+// a positive token budget configured with [Pipeline.WithMaxHTMLTokens].
 var ErrTooManyHTMLTokens = errors.New("pagespeed: input exceeds maximum allowed HTML token count")
 
 // ErrInvalidConfig is returned when a configuration value is invalid.

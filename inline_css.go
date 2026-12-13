@@ -33,6 +33,10 @@ func InlineCSS(input string) (string, error) {
 
 // InlineCSSWithLimits runs [InlineCSS] with explicit resource [Limits].
 func InlineCSSWithLimits(input string, limits Limits) (string, error) {
+	return inlineCSS(input, limits, 0)
+}
+
+func inlineCSS(input string, limits Limits, maxHTMLTokens int) (string, error) {
 	if err := limits.CheckLen(len(input)); err != nil {
 		return "", err
 	}
@@ -43,7 +47,7 @@ func InlineCSSWithLimits(input string, limits Limits) (string, error) {
 		return input, nil
 	}
 
-	tokens, err := scanHTML(input, limits.MaxHTMLTokens)
+	tokens, err := scanHTML(input, maxHTMLTokens)
 	if err != nil {
 		return "", err
 	}

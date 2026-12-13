@@ -31,6 +31,10 @@ func InsertDNSPrefetch(input string) (string, error) {
 
 // InsertDNSPrefetchWithLimits runs [InsertDNSPrefetch] with explicit resource [Limits].
 func InsertDNSPrefetchWithLimits(input string, limits Limits) (string, error) {
+	return insertDNSPrefetch(input, limits, 0)
+}
+
+func insertDNSPrefetch(input string, limits Limits, maxHTMLTokens int) (string, error) {
 	if err := limits.CheckLen(len(input)); err != nil {
 		return "", err
 	}
@@ -38,7 +42,7 @@ func InsertDNSPrefetchWithLimits(input string, limits Limits) (string, error) {
 		return input, nil
 	}
 
-	tokens, err := scanHTML(input, limits.MaxHTMLTokens)
+	tokens, err := scanHTML(input, maxHTMLTokens)
 	if err != nil {
 		return "", err
 	}

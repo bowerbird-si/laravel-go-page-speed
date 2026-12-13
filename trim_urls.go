@@ -46,6 +46,10 @@ func TrimURLsForHTTPS(input string) (string, error) {
 // TrimURLsWithOptions runs URL scheme trimming with explicit [Limits] and
 // [TrimURLsOptions].
 func TrimURLsWithOptions(input string, limits Limits, opts TrimURLsOptions) (string, error) {
+	return trimURLs(input, limits, opts, 0)
+}
+
+func trimURLs(input string, limits Limits, opts TrimURLsOptions, maxHTMLTokens int) (string, error) {
 	if err := limits.CheckLen(len(input)); err != nil {
 		return "", err
 	}
@@ -53,7 +57,7 @@ func TrimURLsWithOptions(input string, limits Limits, opts TrimURLsOptions) (str
 		return input, nil
 	}
 
-	tokens, err := scanHTML(input, limits.MaxHTMLTokens)
+	tokens, err := scanHTML(input, maxHTMLTokens)
 	if err != nil {
 		return "", err
 	}

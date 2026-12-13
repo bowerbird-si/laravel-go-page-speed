@@ -209,7 +209,13 @@ func TestHealthCheckerDoesNotAccumulateAbandonedProbes(t *testing.T) {
 			t.Fatalf("second canceled caller got status %d", report.StatusCode)
 		}
 
-		// A third caller waits until the abandoned pass exits, then runs a fresh probe without caching the abandoned one.
+		// Re-registering a probe while the abandoned pass is still running must keep tracking it.
+		checker.WithProbe("db", func(context.Context) pagespeed.CheckResult {
+			calls.Add(1)
+			return pagespeed.CheckResult{Status: pagespeed.CheckOK, Message: "replaced"}
+		})
+
+		// A third caller waits until the abandoned pass exits, then runs the new probe without caching the abandoned one.
 		done3 := make(chan pagespeed.HealthReport, 1)
 		go func() { done3 <- checker.Run(context.Background()) }()
 		synctest.Wait()
@@ -219,7 +225,7 @@ func TestHealthCheckerDoesNotAccumulateAbandonedProbes(t *testing.T) {
 		}
 		close(release)
 		report3 := <-done3
-		if report3.FromCache || report3.StatusCode != http.StatusOK || report3.Checks["db"].Message != "fresh" {
+		if report3.FromCache || report3.StatusCode != http.StatusOK || report3.Checks["db"].Message != "replaced" {
 			t.Fatalf("unexpected report after abandoned pass exited: %+v", report3)
 		}
 		if got := maxConcurrent.Load(); got != 1 {

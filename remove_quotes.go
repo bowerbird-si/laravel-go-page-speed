@@ -26,11 +26,15 @@ func RemoveQuotes(input string) (string, error) {
 
 // RemoveQuotesWithLimits runs [RemoveQuotes] with explicit resource [Limits].
 func RemoveQuotesWithLimits(input string, limits Limits) (string, error) {
+	return removeQuotes(input, limits, 0)
+}
+
+func removeQuotes(input string, limits Limits, maxHTMLTokens int) (string, error) {
 	if err := limits.CheckLen(len(input)); err != nil {
 		return "", err
 	}
 
-	tokens, err := scanHTML(input, limits.MaxHTMLTokens)
+	tokens, err := scanHTML(input, maxHTMLTokens)
 	if err != nil {
 		return "", err
 	}
