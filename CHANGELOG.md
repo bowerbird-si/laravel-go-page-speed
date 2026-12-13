@@ -6,6 +6,19 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-13
+
+### Fixed
+
+- A successful API cache tag invalidation now fences in-flight GET fills so they cannot restore a stale response.
+- HTML scans cap token metadata at 131,072 tokens per pass, independently of the response byte limit. Core transforms return `ErrTooManyHTMLTokens` when a scan exceeds the cap, and Laravel middleware passes the original response through.
+- Concurrent health cache misses share one probe pass. Canceling a caller releases its wait, and the shared probes keep running while other callers are waiting.
+- Added regression coverage for the Laravel adapter's early response size check before HTML inspection.
+
+### Documentation
+
+- Explained why `InlineCSS` keeps its conservative delimiter guard when moving declarations into a stylesheet.
+
 ## [0.1.0] - 2026-12-12
 
 Requires Go 1.27+ and `go.laravel.com` v0.3.0 (for `laravelpagespeed`).

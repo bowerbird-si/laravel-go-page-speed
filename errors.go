@@ -9,6 +9,10 @@ import (
 // exceeds the configured [Limits.MaxInputBytes].
 var ErrInputTooLarge = errors.New("pagespeed: input exceeds maximum allowed byte size")
 
+// ErrTooManyHTMLTokens is returned when an HTML transform's scanner exceeds
+// [MaxHTMLTokens].
+var ErrTooManyHTMLTokens = errors.New("pagespeed: input exceeds maximum allowed HTML token count")
+
 // ErrInvalidConfig is returned when a configuration value is invalid.
 var ErrInvalidConfig = errors.New("pagespeed: invalid configuration")
 

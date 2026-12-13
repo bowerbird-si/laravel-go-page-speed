@@ -424,6 +424,7 @@ type ResponseCache struct {
 	entries    map[string]*cacheEntry
 	order      *list.List
 	tagIndex   map[string]map[string]struct{}
+	generation uint64
 	hits       uint64
 	misses     uint64
 	now        func() time.Time
@@ -486,6 +487,32 @@ func (c *ResponseCache) Put(key string, response CachedResponse, tags []string, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	c.putLocked(key, response, tags, ttl)
+}
+
+// Generation returns the cache's current invalidation generation. Capture it
+// before fetching a response to store with [ResponseCache.PutIfGeneration].
+func (c *ResponseCache) Generation() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.generation
+}
+
+// PutIfGeneration stores a response like [ResponseCache.Put] only if ttl is
+// positive and no tag invalidation has occurred since generation was read.
+// It reports whether the response was stored.
+func (c *ResponseCache) PutIfGeneration(generation uint64, key string, response CachedResponse, tags []string, ttl time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if ttl <= 0 || generation != c.generation {
+		return false
+	}
+	c.putLocked(key, response, tags, ttl)
+	return true
+}
+
+func (c *ResponseCache) putLocked(key string, response CachedResponse, tags []string, ttl time.Duration) {
 	if existing, ok := c.entries[key]; ok {
 		c.removeEntryLocked(existing)
 	}
@@ -536,11 +563,17 @@ func (c *ResponseCache) Put(key string, response CachedResponse, tags []string, 
 }
 
 // InvalidateTags removes every cached entry associated with any tag in tags and
-// cleans up all cross-tag index references. Returns the number of entries removed.
+// cleans up all cross-tag index references. A nonempty tag list also prevents
+// older conditional fills from storing responses, even if no entry was removed.
+// Returns the number of entries removed.
 func (c *ResponseCache) InvalidateTags(tags []string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if len(tags) == 0 {
+		return 0
+	}
+	c.generation++
 	keysToRemove := make(map[string]struct{})
 	for _, tag := range tags {
 		for k := range c.tagIndex[tag] {

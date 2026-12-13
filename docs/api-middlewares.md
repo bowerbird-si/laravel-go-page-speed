@@ -54,7 +54,7 @@ Every API middleware checks `Config.Enable`, route skip patterns (`Config.Skip`)
 - **Core:** `pagespeed.ResponseCache`, `pagespeed.GenerateDynamicTags(path, cfg)`, `pagespeed.BuildCacheKey(...)`, `pagespeed.StripHopByHopHeaders(hdr)`
 - **Middleware:** `laravelpagespeed.APIResponseCache{}`
 - **Behaviour:** Disabled by default (`APICacheEnabled = false`). When enabled, caches 200 OK `GET` API responses in a bounded in-memory `ResponseCache` (default 1000 entries) keyed by length-prefixed scheme, host, `Origin`, request URI, optional user ID, and configured `Vary` headers (distinguishing absent from empty values).
-- **Invalidation:** Mutating requests (`POST`, `PUT`, `PATCH`, `DELETE` by default) that return 2xx/3xx invalidate every cached entry sharing any dynamic path tag (`path:*`, `collection:*`, `resource:*`, normalized `{id}`, and `fqn:*`).
+- **Invalidation:** Mutating requests (`POST`, `PUT`, `PATCH`, `DELETE` by default) that return 2xx/3xx invalidate every cached entry sharing any dynamic path tag (`path:*`, `collection:*`, `resource:*`, normalized `{id}`, and `fqn:*`). A tag invalidation also prevents any earlier in-flight GET fill in the same cache from storing its response.
 - **Isolation and RFC 9111 checks:** Checks all header keys case-insensitively. Bypasses requests with `Cache-Control: no-cache`, `no-store`, `max-age=0`, or `Pragma: no-cache`. Bypasses credentialed requests (`Cookie`, `Authorization`, `Proxy-Authorization`) and identified users (`auth.ID(r)` or `WithCacheUserID`) in shared mode unless `APICachePerUser` and `APICacheAuthenticated` are both `true` with a verified user ID. Computes remaining freshness from `s-maxage`, `max-age`, `Expires`, `Date`, and upstream `Age` (failing closed on expired or invalid `Age`/`Expires`), reports cumulative `Age` on hits, never stores non-200 responses, cookies (`Set-Cookie` or `res.Cookies()`), `Vary: *`, uncovered `Vary` headers, `no-store`/`no-cache`/`max-age=0`/`s-maxage=0`, or `private` responses outside per-user mode, and strips hop-by-hop headers (including `Connection`-nominated headers) before storing.
 
 ## APICircuitBreaker
@@ -69,3 +69,5 @@ Every API middleware checks `Config.Enable`, route skip patterns (`Config.Skip`)
 - **Core:** `pagespeed.HealthChecker`, `pagespeed.HealthProbe`, `pagespeed.CheckResult`
 - **Middleware:** `laravelpagespeed.APIHealthCheck{}`
 - **Behaviour:** Intercepts requests matching `APIHealthEndpoint` (default `/health`), runs registered `HealthProbe` functions, caches the `HealthReport` for 10 seconds when `APIHealthCacheResults` is `true`, and returns `200 OK` (`"healthy"`) or `503 Service Unavailable` (`"unhealthy"`).
+
+With caching enabled, simultaneous cache misses share a probe pass. Probes receive context values from the first caller. Each caller can stop waiting through its own context, and the probes receive cancellation when no callers are waiting. A canceled wait returns an uncached 503 report.

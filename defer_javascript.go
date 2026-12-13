@@ -27,7 +27,10 @@ func DeferJavascriptWithLimits(input string, limits Limits) (string, error) {
 		return input, nil
 	}
 
-	tokens := scanHTML(input)
+	tokens, err := scanHTML(input)
+	if err != nil {
+		return "", err
+	}
 	var out strings.Builder
 	out.Grow(len(input) + 32)
 

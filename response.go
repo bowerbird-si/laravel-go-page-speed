@@ -1,6 +1,7 @@
 package pagespeed
 
 import (
+	"iter"
 	"net/http"
 	"strconv"
 	"strings"
@@ -166,7 +167,7 @@ func CSPAllowsInlineCSSHoist(headers http.Header) bool {
 // decoded content attribute includes an inline hash ('sha256-', 'sha384-', or
 // 'sha512-').
 func HasMetaCSPHashes(input string) bool {
-	for _, policy := range extractMetaCSPPolicies(input) {
+	for policy := range metaCSPPolicies(input) {
 		if containsCSPHash(policy) {
 			return true
 		}
@@ -178,7 +179,7 @@ func HasMetaCSPHashes(input string) bool {
 // <meta http-equiv="Content-Security-Policy"> (or Report-Only) element in input
 // allows hoisting inline style="..." attributes into a <style> element.
 func MetaCSPAllowsInlineCSSHoist(input string) bool {
-	for _, policy := range extractMetaCSPPolicies(input) {
+	for policy := range metaCSPPolicies(input) {
 		if !cspPolicyAllowsInlineCSSHoist(policy) {
 			return false
 		}
@@ -186,44 +187,51 @@ func MetaCSPAllowsInlineCSSHoist(input string) bool {
 	return true
 }
 
-func extractMetaCSPPolicies(input string) []string {
-	if !containsASCIIFold(input, "<meta") {
-		return nil
-	}
-	tokens := scanHTML(input)
-	var policies []string
-	for _, tok := range tokens {
-		if tok.kind != tokenStartTag {
-			continue
+// Stream the meta check so a CSP policy beyond the transform token budget
+// is still visible without retaining the document's token metadata.
+func metaCSPPolicies(input string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if !containsASCIIFold(input, "<meta") {
+			return
 		}
-		if !equalASCIIFold(input[tok.nameStart:tok.nameEnd], "meta") {
-			continue
-		}
-		var httpEquiv, content string
-		var hasEquiv, hasContent bool
-		for _, attr := range tok.attrs {
-			if !attr.hasValue {
+		z := html.NewTokenizer(strings.NewReader(input))
+		offset := 0
+		for {
+			kind := z.Next()
+			if kind == html.ErrorToken {
+				return
+			}
+			start := offset
+			offset += len(z.Raw())
+			if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
 				continue
 			}
-			attrName := input[attr.nameStart:attr.nameEnd]
-			val := strings.TrimSpace(html.UnescapeString(input[attr.valStart:attr.valEnd]))
-			if !hasEquiv && equalASCIIFold(attrName, "http-equiv") {
-				httpEquiv = val
-				hasEquiv = true
-			} else if !hasContent && equalASCIIFold(attrName, "content") {
-				content = val
-				hasContent = true
+			name, _ := z.TagName()
+			if string(name) != "meta" {
+				continue
+			}
+			_, _, attrs, _ := parseStartTagSpans(input, start, offset)
+			var httpEquiv, content string
+			var hasEquiv, hasContent bool
+			for _, attr := range attrs {
+				if !attr.hasValue {
+					continue
+				}
+				name := input[attr.nameStart:attr.nameEnd]
+				if !hasEquiv && equalASCIIFold(name, "http-equiv") {
+					httpEquiv = strings.TrimSpace(html.UnescapeString(input[attr.valStart:attr.valEnd]))
+					hasEquiv = true
+				} else if !hasContent && equalASCIIFold(name, "content") {
+					content = strings.TrimSpace(html.UnescapeString(input[attr.valStart:attr.valEnd]))
+					hasContent = true
+				}
+			}
+			if hasEquiv && hasContent && (equalASCIIFold(httpEquiv, "content-security-policy") ||
+				equalASCIIFold(httpEquiv, "content-security-policy-report-only")) && !yield(content) {
+				return
 			}
 		}
-		if !hasEquiv || !hasContent {
-			continue
-		}
-		if equalASCIIFold(httpEquiv, "content-security-policy") ||
-			equalASCIIFold(httpEquiv, "content-security-policy-report-only") {
-			policies = append(policies, content)
-		}
 	}
-	return policies
 }
 
 func cspPolicyAllowsInlineCSSHoist(policy string) bool {

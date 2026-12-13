@@ -12,6 +12,29 @@ import (
 	"golang.org/x/net/html"
 )
 
+func TestHTMLTokenBudgetRejectsTagDenseInput(t *testing.T) {
+	atLimit := "<html>" + strings.Repeat("<b>", pagespeed.MaxHTMLTokens-2) + "</html>"
+	if got, err := pagespeed.CollapseWhitespace(atLimit); err != nil || got != atLimit {
+		t.Fatalf("transform at the token boundary returned %d bytes, err = %v", len(got), err)
+	}
+
+	overLimit := atLimit + "<b>"
+	if err := pagespeed.DefaultLimits().CheckLen(len(overLimit)); err != nil {
+		t.Fatalf("test input must be within the byte limit: %v", err)
+	}
+	if got, err := pagespeed.CollapseWhitespace(overLimit); !errors.Is(err, pagespeed.ErrTooManyHTMLTokens) || got != "" {
+		t.Fatalf("transform over the token budget returned %d bytes, err = %v", len(got), err)
+	}
+}
+
+func TestMetaCSPDetectionBeyondHTMLTokenBudget(t *testing.T) {
+	input := strings.Repeat("<b>", pagespeed.MaxHTMLTokens) +
+		`<META http-equiv="Content-Security-Policy" content="style-src 'sha256-test'">`
+	if !pagespeed.HasMetaCSPHashes(input) || pagespeed.MetaCSPAllowsInlineCSSHoist(input) {
+		t.Fatal("meta CSP after the transform token budget must still be detected")
+	}
+}
+
 func TestSizeLimitRejectsOversizedInputs(t *testing.T) {
 	limits := pagespeed.NewLimits(64)
 	large := "<!DOCTYPE html><html><body>" + strings.Repeat("a", 100) + "</body></html>"

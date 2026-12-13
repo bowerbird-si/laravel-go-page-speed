@@ -38,7 +38,10 @@ func InsertDNSPrefetchWithLimits(input string, limits Limits) (string, error) {
 		return input, nil
 	}
 
-	tokens := scanHTML(input)
+	tokens, err := scanHTML(input)
+	if err != nil {
+		return "", err
+	}
 	headOpenEnd := -1
 	for _, tok := range tokens {
 		if tok.kind == tokenStartTag && equalASCIIFold(input[tok.nameStart:tok.nameEnd], "head") {

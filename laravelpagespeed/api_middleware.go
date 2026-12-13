@@ -397,6 +397,7 @@ func (m APIResponseCache) Handle(r *web.Request, next web.Next) *web.Response {
 		r.Header,
 	)
 
+	generation := cache.Generation()
 	if cached, ok := cache.Get(cacheKey); ok {
 		if cacheCfg.TrackMetrics {
 			cache.RecordHit()
@@ -431,7 +432,7 @@ func (m APIResponseCache) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 
 	tags := pagespeed.GenerateDynamicTags(r.URL.Path, cacheCfg.DynamicTagging)
-	cache.Put(cacheKey, pagespeed.CachedResponse{
+	cache.PutIfGeneration(generation, cacheKey, pagespeed.CachedResponse{
 		Body:       res.Body,
 		Status:     cmp.Or(res.Status, http.StatusOK),
 		Header:     res.Header,

@@ -36,7 +36,10 @@ func CollapseWhitespaceWithLimits(input string, limits Limits) (string, error) {
 		return "", err
 	}
 
-	tokens := scanHTML(withoutComments)
+	tokens, err := scanHTML(withoutComments)
+	if err != nil {
+		return "", err
+	}
 	var out bytes.Buffer
 	out.Grow(len(withoutComments))
 

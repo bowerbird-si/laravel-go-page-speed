@@ -374,6 +374,36 @@ func TestSkipsRoutesNonHTMLStreamsFilesDownloadsOptOutAndOversized(t *testing.T)
 	}
 }
 
+func TestHTMLEarlyResponseSizeGuard(t *testing.T) {
+	// Meta CSP inspection runs before the first core transform's byte check.
+	// An oversized eligible response must skip that work as well.
+	input := web.HTML("<html><head>" + strings.Repeat("<meta name=x content=y>", 1024) +
+		"</head><body><!-- remove --></body></html>")
+	cfg := laravelpagespeed.DefaultConfig()
+	cfg.MaxResponseBytes = len(input.Body) - 1
+	mw := laravelpagespeed.RemoveComments{Config: &cfg}
+	req := web.NewRequest(newHTTPRequest(http.MethodGet, "/size-guard"))
+	empty := &web.Response{Header: input.Header, Status: input.Status}
+	measure := func(res *web.Response) float64 {
+		return testing.AllocsPerRun(5, func() {
+			if got := mw.Handle(req, func(*web.Request) *web.Response { return res }); got != res {
+				t.Fatal("expected the original response")
+			}
+		})
+	}
+	skipped := measure(empty)
+	if oversized := measure(input); oversized > skipped {
+		t.Fatalf("oversized HTML allocated %.0f times vs %.0f for the bodyless path", oversized, skipped)
+	}
+
+	// At the configured boundary the same response is eligible and transformed.
+	cfg.MaxResponseBytes++
+	res := mw.Handle(req, func(*web.Request) *web.Response { return input })
+	if strings.Contains(string(res.Body), "<!-- remove -->") {
+		t.Fatal("HTML at the response limit was skipped")
+	}
+}
+
 func newHTTPRequest(method, target string) *http.Request {
 	req, err := http.NewRequest(method, target, nil)
 	if err != nil {
@@ -620,6 +650,55 @@ func TestAPIMiddlewaresWorkEndToEnd(t *testing.T) {
 	}
 	if report.Status != "healthy" || report.Checks["db"].Status != pagespeed.CheckOK {
 		t.Fatalf("unexpected health report: %+v", report)
+	}
+}
+
+func TestAPICacheInvalidationFencesInFlightFill(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			cfg := laravelpagespeed.DefaultConfig()
+			cfg.APICacheEnabled = true
+			cache := pagespeed.NewResponseCache(16)
+			reader := laravelpagespeed.APIResponseCache{Config: &cfg, Cache: cache}
+			writer := laravelpagespeed.APIResponseCache{Config: &cfg, Cache: cache}
+
+			const target = "/api/articles/42"
+			started := make(chan struct{})
+			release := make(chan struct{})
+			done := make(chan *web.Response, 1)
+			go func() {
+				done <- reader.Handle(web.NewRequest(newHTTPRequest(http.MethodGet, target)), func(*web.Request) *web.Response {
+					snapshot := web.JSON("before")
+					close(started)
+					<-release
+					return snapshot
+				})
+			}()
+			<-started
+			// The mutation must fence the GET even though there is no entry to remove.
+			writer.Handle(web.NewRequest(newHTTPRequest(method, target)), func(*web.Request) *web.Response {
+				return web.JSON("updated")
+			})
+			close(release)
+			if res := <-done; string(res.Body) != `"before"` {
+				t.Fatalf("in-flight GET body = %q", res.Body)
+			}
+			if got := cache.Len(); got != 0 {
+				t.Fatalf("stale fill left %d cache entries", got)
+			}
+
+			get := func(want string) {
+				t.Helper()
+				res := reader.Handle(web.NewRequest(newHTTPRequest(http.MethodGet, target)), func(*web.Request) *web.Response {
+					return web.JSON("after")
+				})
+				if string(res.Body) != `"after"` || res.Header.Get("X-Cache-Status") != want {
+					t.Fatalf("got %q (%s), want fresh response (%s)", res.Body, res.Header.Get("X-Cache-Status"), want)
+				}
+			}
+			get("MISS")
+			get("HIT")
+		})
 	}
 }
 

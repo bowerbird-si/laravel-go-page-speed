@@ -66,17 +66,23 @@ type htmlToken struct {
 	rawKind       rawTextKind
 }
 
+// MaxHTMLTokens caps the number of tokenizer tokens an HTML transform can
+// scan in one pass. This bounds token metadata on tag-dense input separately
+// from the byte limit in [Limits].
+const MaxHTMLTokens = 128 * 1024
+
 // scanHTML tokenizes input in a single O(n) pass using golang.org/x/net/html's
 // HTML5 tokenizer, producing non-overlapping tokens whose [start:end] byte spans
 // partition input with zero gaps or overlaps.
-func scanHTML(input string) []htmlToken {
+func scanHTML(input string) ([]htmlToken, error) {
 	if len(input) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	z := html.NewTokenizer(strings.NewReader(input))
 	var tokens []htmlToken
 	offset := 0
+	tokenCount := 0
 	pendingRaw := rawNone
 
 	for {
@@ -86,6 +92,12 @@ func scanHTML(input string) []htmlToken {
 		start := offset
 		end := offset + n
 		offset = end
+		if n > 0 {
+			if tokenCount == MaxHTMLTokens {
+				return nil, ErrTooManyHTMLTokens
+			}
+			tokenCount++
+		}
 
 		if tt == html.ErrorToken {
 			if n > 0 {
@@ -185,7 +197,7 @@ func scanHTML(input string) []htmlToken {
 		tokens = appendTextToken(tokens, offset, len(input))
 	}
 
-	return tokens
+	return tokens, nil
 }
 
 func appendTextToken(tokens []htmlToken, start, end int) []htmlToken {

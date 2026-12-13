@@ -53,7 +53,10 @@ func TrimURLsWithOptions(input string, limits Limits, opts TrimURLsOptions) (str
 		return input, nil
 	}
 
-	tokens := scanHTML(input)
+	tokens, err := scanHTML(input)
+	if err != nil {
+		return "", err
+	}
 
 	// Conservatively retain explicit https:// URLs whenever any <base href=...>
 	// element is present, avoiding entity/whitespace base-URL parser divergences.

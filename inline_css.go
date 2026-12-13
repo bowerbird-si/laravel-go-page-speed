@@ -43,7 +43,10 @@ func InlineCSSWithLimits(input string, limits Limits) (string, error) {
 		return input, nil
 	}
 
-	tokens := scanHTML(input)
+	tokens, err := scanHTML(input)
+	if err != nil {
+		return "", err
+	}
 
 	headCloseIdx := -1
 	for i, tok := range tokens {

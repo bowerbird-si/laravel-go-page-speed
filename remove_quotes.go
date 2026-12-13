@@ -30,7 +30,10 @@ func RemoveQuotesWithLimits(input string, limits Limits) (string, error) {
 		return "", err
 	}
 
-	tokens := scanHTML(input)
+	tokens, err := scanHTML(input)
+	if err != nil {
+		return "", err
+	}
 	var out strings.Builder
 	out.Grow(len(input))
 

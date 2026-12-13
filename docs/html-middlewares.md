@@ -8,6 +8,8 @@ Every transform tokenizes input in a single linear pass with `golang.org/x/net/h
 
 All eight functions enforce `Limits.MaxInputBytes` (2 MiB by default) and return `*pagespeed.InputTooLargeError` (matching `errors.Is(err, pagespeed.ErrInputTooLarge)`) when exceeded. Every transform also exposes a `*WithLimits(input string, limits Limits)` variant.
 
+HTML scans also stop after `pagespeed.MaxHTMLTokens` (131,072) tokens per pass. When a scan would exceed that budget, the transform returns `pagespeed.ErrTooManyHTMLTokens` and Laravel middleware sends the original response. Raising the byte limit still leaves this token budget in effect.
+
 ## Recommended order and single-pass pipeline
 
 In `go.laravel.com/web`, middleware runs around `next(r)`, so the innermost middleware transforms the response body first and the outermost middleware runs last. Use `laravelpagespeed.PageSpeedPipeline{}` to run `pagespeed.DefaultPipeline()` in one middleware pass with the seven cascade-preserving transforms:
@@ -30,6 +32,8 @@ In `go.laravel.com/web`, middleware runs around `next(r)`, so the innermost midd
 - **Middleware:** `laravelpagespeed.InlineCSS{}`
 - **What it does:** Extracts safe double-quoted `style="..."` attributes into a `<style>` block inserted right before `</head>`, assigning deterministic per-call class names (`page_speed_1`, `page_speed_2`, …) starting past any existing `page_speed_N` token in the document. Merges into existing `class` attributes in place without reordering unrelated attributes or altering framework bindings (`ng-class`, `:class`, `v-bind:class`, `data-*-class`).
 - **What it skips:** Documents without a real `</head>` tag; elements inside foreign `<svg>` or `<math>` subtrees; elements carrying duplicate `style` attributes; any `style` value containing CSS comments (`/*`, `*/`), HTML entities (`&`), escapes (`\`), braces, angle brackets, `@import`, closing tags, NUL bytes, or unbalanced quotes/parentheses; and responses whose HTTP or `<meta>` CSP distinguishes `style-src-attr` from `style-src-elem` or uses style nonces/hashes.
+
+The delimiter guard applies inside quotes too. Moving an attribute value into a stylesheet changes its parsing context. HTML can end the generated `<style>` element even inside a CSS string, and CSS error recovery for malformed URLs or strings can change which bytes are treated as part of a declaration. Quoted values containing braces or angle brackets stay inline to preserve the existing output and keep each generated rule isolated.
 
 ### ElideAttributes
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -113,6 +114,14 @@ type namedProbe struct {
 	probe HealthProbe
 }
 
+type healthFlight struct {
+	done       chan struct{}
+	cancel     context.CancelFunc
+	waiters    int // guarded by HealthChecker.mu
+	report     HealthReport
+	panicValue any
+}
+
 // HealthChecker executes registered [HealthProbe] functions, aggregates an
 // overall 200/503 [HealthReport], and optionally caches results for 10 seconds.
 type HealthChecker struct {
@@ -121,6 +130,7 @@ type HealthChecker struct {
 	probes      []namedProbe
 	cached      *HealthReport
 	cachedUntil time.Time
+	flight      *healthFlight
 	now         func() time.Time
 }
 
@@ -145,15 +155,15 @@ func (hc *HealthChecker) WithProbe(name string, probe HealthProbe) *HealthChecke
 	}
 	hc.mu.Lock()
 	defer hc.mu.Unlock()
+	hc.cached = nil
+	hc.flight = nil // Existing callers may finish, but their report cannot refill the cache.
 	for i := range hc.probes {
 		if hc.probes[i].name == name {
 			hc.probes[i].probe = probe
-			hc.cached = nil
 			return hc
 		}
 	}
 	hc.probes = append(hc.probes, namedProbe{name: name, probe: probe})
-	hc.cached = nil
 	return hc
 }
 
@@ -178,23 +188,88 @@ func (hc *HealthChecker) MatchesEndpoint(requestPath string) bool {
 	return strings.Trim(requestPath, "/") == strings.Trim(ep, "/")
 }
 
-// Run executes all registered probes (or returns the cached report when caching
-// is enabled and fresh).
+// Run executes all registered probes or returns a fresh cached report. When
+// caching is enabled, concurrent misses share one probe pass. Its context uses
+// the first caller's values and is canceled when all waiting callers cancel.
+// A caller that stops waiting receives an unhealthy report that is never cached.
 func (hc *HealthChecker) Run(ctx context.Context) HealthReport {
 	hc.mu.Lock()
-	now := hc.now()
-	if hc.cfg.CacheResults && hc.cached != nil && now.Before(hc.cachedUntil) {
+	nowFn := hc.now
+	now := nowFn()
+	cfg := hc.cfg
+	if !cfg.CacheResults {
+		probes := slices.Clone(hc.probes)
+		hc.mu.Unlock()
+		return runHealthProbes(ctx, probes, cfg, now, nowFn)
+	}
+	if hc.cached != nil && now.Before(hc.cachedUntil) {
 		hit := hc.cached.Clone()
 		hit.FromCache = true
 		hc.mu.Unlock()
 		return hit
 	}
-	probes := make([]namedProbe, len(hc.probes))
-	copy(probes, hc.probes)
-	cfg := hc.cfg
-	nowFn := hc.now
+	if ctx.Err() != nil {
+		hc.mu.Unlock()
+		return makeHealthReport(cfg, now, make(map[string]CheckResult), 0, false)
+	}
+
+	flight := hc.flight
+	if flight == nil {
+		probeCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		flight = &healthFlight{done: make(chan struct{}), cancel: cancel}
+		hc.flight = flight
+		go hc.runFlight(flight, probeCtx, slices.Clone(hc.probes), cfg, now, nowFn)
+	}
+	flight.waiters++
 	hc.mu.Unlock()
 
+	select {
+	case <-flight.done:
+		if flight.panicValue != nil {
+			panic(flight.panicValue)
+		}
+		return flight.report.Clone()
+	case <-ctx.Done():
+		hc.mu.Lock()
+		flight.waiters--
+		if flight.waiters == 0 {
+			if hc.flight == flight {
+				hc.flight = nil
+			}
+			flight.cancel()
+		}
+		hc.mu.Unlock()
+		return makeHealthReport(cfg, now, make(map[string]CheckResult), 0, false)
+	}
+}
+
+func (hc *HealthChecker) runFlight(flight *healthFlight, ctx context.Context, probes []namedProbe, cfg HealthCheckConfig, now time.Time, nowFn func() time.Time) {
+	defer flight.cancel()
+	var expires time.Time
+	defer func() {
+		// Deliver probe panics to the waiting callers so their usual recovery
+		// still applies when probes run in a separate goroutine.
+		flight.panicValue = recover()
+		hc.mu.Lock()
+		defer hc.mu.Unlock()
+		if hc.flight == flight {
+			hc.flight = nil
+			if flight.report.StatusCode != 0 {
+				hc.cached = &flight.report
+				hc.cachedUntil = expires
+			}
+		}
+		if flight.report.StatusCode == 0 {
+			flight.report = makeHealthReport(cfg, now, make(map[string]CheckResult), 0, false)
+		}
+		close(flight.done)
+	}()
+	report := runHealthProbes(ctx, probes, cfg, now, nowFn)
+	expires = nowFn().Add(cfg.CacheTTL)
+	flight.report = report
+}
+
+func runHealthProbes(ctx context.Context, probes []namedProbe, cfg HealthCheckConfig, now time.Time, nowFn func() time.Time) HealthReport {
 	start := nowFn()
 	checks := make(map[string]CheckResult, len(probes))
 	healthy := true
@@ -205,8 +280,11 @@ func (hc *HealthChecker) Run(ctx context.Context) HealthReport {
 		}
 		checks[p.name] = res
 	}
-	elapsedMs := float64(nowFn().Sub(start).Microseconds()) / 1000.0
+	return makeHealthReport(cfg, now, checks, nowFn().Sub(start), healthy)
+}
 
+func makeHealthReport(cfg HealthCheckConfig, now time.Time, checks map[string]CheckResult, elapsed time.Duration, healthy bool) HealthReport {
+	elapsedMs := float64(elapsed.Microseconds()) / 1000.0
 	status := "healthy"
 	statusCode := 200
 	if !healthy {
@@ -225,14 +303,6 @@ func (hc *HealthChecker) Run(ctx context.Context) HealthReport {
 	if cfg.IncludeAppInfo {
 		appInfo := cfg.Application
 		report.Application = &appInfo
-	}
-
-	if cfg.CacheResults {
-		hc.mu.Lock()
-		stored := report.Clone()
-		hc.cached = &stored
-		hc.cachedUntil = nowFn().Add(cfg.CacheTTL)
-		hc.mu.Unlock()
 	}
 
 	return report

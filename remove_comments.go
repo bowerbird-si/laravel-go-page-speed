@@ -40,7 +40,10 @@ func RemoveCommentsWithLimits(input string, limits Limits) (string, error) {
 		return "", nil
 	}
 
-	tokens := scanHTML(input)
+	tokens, err := scanHTML(input)
+	if err != nil {
+		return "", err
+	}
 
 	// Precompute the next non-removable token span in one O(n) backward pass so
 	// adjacent HTML comments never trigger quadratic lookahead.
