@@ -40,7 +40,7 @@ func RemoveCommentsWithLimits(input string, limits Limits) (string, error) {
 		return "", nil
 	}
 
-	tokens, err := scanHTML(input)
+	tokens, err := scanHTML(input, limits.MaxHTMLTokens)
 	if err != nil {
 		return "", err
 	}

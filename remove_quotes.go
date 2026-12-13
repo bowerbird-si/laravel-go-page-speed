@@ -30,7 +30,7 @@ func RemoveQuotesWithLimits(input string, limits Limits) (string, error) {
 		return "", err
 	}
 
-	tokens, err := scanHTML(input)
+	tokens, err := scanHTML(input, limits.MaxHTMLTokens)
 	if err != nil {
 		return "", err
 	}

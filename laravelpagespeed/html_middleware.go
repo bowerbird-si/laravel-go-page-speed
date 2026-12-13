@@ -212,6 +212,9 @@ func applyHTMLTransforms(
 		pagespeed.MetaCSPAllowsInlineCSSHoist(htmlStr)
 
 	limits := pagespeed.NewLimits(effectiveMax)
+	if customLimit != nil && customLimit.MaxHTMLTokens > 0 {
+		limits.MaxHTMLTokens = customLimit.MaxHTMLTokens
+	}
 	current := htmlStr
 	origLen := len(res.Body)
 	ranAny := false

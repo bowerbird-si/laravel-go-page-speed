@@ -38,7 +38,7 @@ func InsertDNSPrefetchWithLimits(input string, limits Limits) (string, error) {
 		return input, nil
 	}
 
-	tokens, err := scanHTML(input)
+	tokens, err := scanHTML(input, limits.MaxHTMLTokens)
 	if err != nil {
 		return "", err
 	}

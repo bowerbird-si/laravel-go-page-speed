@@ -8,7 +8,7 @@ Every transform tokenizes input in a single linear pass with `golang.org/x/net/h
 
 All eight functions enforce `Limits.MaxInputBytes` (2 MiB by default) and return `*pagespeed.InputTooLargeError` (matching `errors.Is(err, pagespeed.ErrInputTooLarge)`) when exceeded. Every transform also exposes a `*WithLimits(input string, limits Limits)` variant.
 
-HTML scans also stop after `pagespeed.MaxHTMLTokens` (131,072) tokens per pass. When a scan would exceed that budget, the transform returns `pagespeed.ErrTooManyHTMLTokens` and Laravel middleware sends the original response. Raising the byte limit still leaves this token budget in effect.
+To bound token metadata on tag-dense input independently of the byte limit, configure `Limits.MaxHTMLTokens` (for example `pagespeed.DefaultLimits().WithMaxHTMLTokens(pagespeed.DefaultMaxHTMLTokens)` for 131,072 tokens per pass). `MaxHTMLTokens` defaults to `0` (disabled) in `0.1.x` to preserve `0.1.0` compatibility. When enabled and exceeded, core transforms return `pagespeed.ErrTooManyHTMLTokens` and `laravelpagespeed.PageSpeedPipeline` passes the original response through.
 
 ## Recommended order and single-pass pipeline
 

@@ -36,7 +36,7 @@ func CollapseWhitespaceWithLimits(input string, limits Limits) (string, error) {
 		return "", err
 	}
 
-	tokens, err := scanHTML(withoutComments)
+	tokens, err := scanHTML(withoutComments, limits.MaxHTMLTokens)
 	if err != nil {
 		return "", err
 	}

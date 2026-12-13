@@ -117,7 +117,8 @@ type namedProbe struct {
 type healthFlight struct {
 	done       chan struct{}
 	cancel     context.CancelFunc
-	waiters    int // guarded by HealthChecker.mu
+	waiters    int  // guarded by HealthChecker.mu
+	abandoned  bool // guarded by HealthChecker.mu; true once all waiters cancel before completion
 	report     HealthReport
 	panicValue any
 }
@@ -190,56 +191,67 @@ func (hc *HealthChecker) MatchesEndpoint(requestPath string) bool {
 
 // Run executes all registered probes or returns a fresh cached report. When
 // caching is enabled, concurrent misses share one probe pass. Its context uses
-// the first caller's values and is canceled when all waiting callers cancel.
-// A caller that stops waiting receives an unhealthy report that is never cached.
+// the first caller's values and is canceled when all waiting callers cancel; an
+// abandoned pass stays accounted for until its goroutine exits so unresponsive
+// probes cannot accumulate. A caller that stops waiting receives an unhealthy
+// report that is never cached.
 func (hc *HealthChecker) Run(ctx context.Context) HealthReport {
-	hc.mu.Lock()
-	nowFn := hc.now
-	now := nowFn()
-	cfg := hc.cfg
-	if !cfg.CacheResults {
-		probes := slices.Clone(hc.probes)
-		hc.mu.Unlock()
-		return runHealthProbes(ctx, probes, cfg, now, nowFn)
-	}
-	if hc.cached != nil && now.Before(hc.cachedUntil) {
-		hit := hc.cached.Clone()
-		hit.FromCache = true
-		hc.mu.Unlock()
-		return hit
-	}
-	if ctx.Err() != nil {
-		hc.mu.Unlock()
-		return makeHealthReport(cfg, now, make(map[string]CheckResult), 0, false)
-	}
-
-	flight := hc.flight
-	if flight == nil {
-		probeCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		flight = &healthFlight{done: make(chan struct{}), cancel: cancel}
-		hc.flight = flight
-		go hc.runFlight(flight, probeCtx, slices.Clone(hc.probes), cfg, now, nowFn)
-	}
-	flight.waiters++
-	hc.mu.Unlock()
-
-	select {
-	case <-flight.done:
-		if flight.panicValue != nil {
-			panic(flight.panicValue)
-		}
-		return flight.report.Clone()
-	case <-ctx.Done():
+	for {
 		hc.mu.Lock()
-		flight.waiters--
-		if flight.waiters == 0 {
-			if hc.flight == flight {
-				hc.flight = nil
-			}
-			flight.cancel()
+		nowFn := hc.now
+		now := nowFn()
+		cfg := hc.cfg
+		if !cfg.CacheResults {
+			probes := slices.Clone(hc.probes)
+			hc.mu.Unlock()
+			return runHealthProbes(ctx, probes, cfg, now, nowFn)
 		}
+		if hc.cached != nil && now.Before(hc.cachedUntil) {
+			hit := hc.cached.Clone()
+			hit.FromCache = true
+			hc.mu.Unlock()
+			return hit
+		}
+		if ctx.Err() != nil {
+			hc.mu.Unlock()
+			return makeHealthReport(cfg, now, make(map[string]CheckResult), 0, false)
+		}
+
+		flight := hc.flight
+		if flight != nil && flight.abandoned {
+			hc.mu.Unlock()
+			select {
+			case <-flight.done:
+				continue
+			case <-ctx.Done():
+				return makeHealthReport(cfg, now, make(map[string]CheckResult), 0, false)
+			}
+		}
+		if flight == nil {
+			probeCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+			flight = &healthFlight{done: make(chan struct{}), cancel: cancel}
+			hc.flight = flight
+			go hc.runFlight(flight, probeCtx, slices.Clone(hc.probes), cfg, now, nowFn)
+		}
+		flight.waiters++
 		hc.mu.Unlock()
-		return makeHealthReport(cfg, now, make(map[string]CheckResult), 0, false)
+
+		select {
+		case <-flight.done:
+			if flight.panicValue != nil {
+				panic(flight.panicValue)
+			}
+			return flight.report.Clone()
+		case <-ctx.Done():
+			hc.mu.Lock()
+			flight.waiters--
+			if flight.waiters == 0 {
+				flight.abandoned = true
+				flight.cancel()
+			}
+			hc.mu.Unlock()
+			return makeHealthReport(cfg, now, make(map[string]CheckResult), 0, false)
+		}
 	}
 }
 
@@ -254,7 +266,7 @@ func (hc *HealthChecker) runFlight(flight *healthFlight, ctx context.Context, pr
 		defer hc.mu.Unlock()
 		if hc.flight == flight {
 			hc.flight = nil
-			if flight.report.StatusCode != 0 {
+			if !flight.abandoned && flight.report.StatusCode != 0 {
 				hc.cached = &flight.report
 				hc.cachedUntil = expires
 			}

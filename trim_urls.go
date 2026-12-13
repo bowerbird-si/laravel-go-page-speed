@@ -53,7 +53,7 @@ func TrimURLsWithOptions(input string, limits Limits, opts TrimURLsOptions) (str
 		return input, nil
 	}
 
-	tokens, err := scanHTML(input)
+	tokens, err := scanHTML(input, limits.MaxHTMLTokens)
 	if err != nil {
 		return "", err
 	}

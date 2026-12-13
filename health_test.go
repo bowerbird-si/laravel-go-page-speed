@@ -158,3 +158,75 @@ func TestHealthCheckerPropagatesProbePanicAndRetries(t *testing.T) {
 		t.Fatalf("probe panic prevented a fresh run: %+v", report)
 	}
 }
+
+func TestHealthCheckerDoesNotAccumulateAbandonedProbes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		var active atomic.Int32
+		var maxConcurrent atomic.Int32
+		started := make(chan struct{})
+		release := make(chan struct{})
+		checker := pagespeed.NewHealthChecker(pagespeed.DefaultHealthCheckConfig()).
+			WithProbe("db", func(ctx context.Context) pagespeed.CheckResult {
+				cur := active.Add(1)
+				for {
+					prev := maxConcurrent.Load()
+					if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				defer active.Add(-1)
+
+				if calls.Add(1) == 1 {
+					close(started)
+					// Deliberately ignore ctx.Done() until release is closed.
+					<-release
+					return pagespeed.CheckResult{Status: pagespeed.CheckError, Message: "abandoned"}
+				}
+				return pagespeed.CheckResult{Status: pagespeed.CheckOK, Message: "fresh"}
+			})
+
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		done1 := make(chan pagespeed.HealthReport, 1)
+		go func() { done1 <- checker.Run(ctx1) }()
+		<-started
+		cancel1()
+		if report := <-done1; report.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("first canceled caller got status %d", report.StatusCode)
+		}
+
+		// A second caller while the first probe is still blocked must not spawn another probe.
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		done2 := make(chan pagespeed.HealthReport, 1)
+		go func() { done2 <- checker.Run(ctx2) }()
+		synctest.Wait()
+		if got := calls.Load(); got != 1 {
+			close(release)
+			t.Fatalf("expected 1 probe while abandoned pass is still running, got %d", got)
+		}
+		cancel2()
+		if report := <-done2; report.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("second canceled caller got status %d", report.StatusCode)
+		}
+
+		// A third caller waits until the abandoned pass exits, then runs a fresh probe without caching the abandoned one.
+		done3 := make(chan pagespeed.HealthReport, 1)
+		go func() { done3 <- checker.Run(context.Background()) }()
+		synctest.Wait()
+		if got := calls.Load(); got != 1 {
+			close(release)
+			t.Fatalf("third caller spawned concurrent probe while abandoned pass ran: calls=%d", got)
+		}
+		close(release)
+		report3 := <-done3
+		if report3.FromCache || report3.StatusCode != http.StatusOK || report3.Checks["db"].Message != "fresh" {
+			t.Fatalf("unexpected report after abandoned pass exited: %+v", report3)
+		}
+		if got := maxConcurrent.Load(); got != 1 {
+			t.Fatalf("max concurrent probes = %d, want 1", got)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("total probe calls = %d, want 2", got)
+		}
+	})
+}
