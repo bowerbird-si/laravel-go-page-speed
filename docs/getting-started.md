@@ -5,7 +5,7 @@ Install `laravel-go-page-speed`, run the framework-free HTML optimization pipeli
 ## Prerequisites
 
 - Go 1.27 or newer.
-- Laravel for Go (`go.laravel.com` v0.3.0) when using the `laravelpagespeed` adapter. The root `pagespeed` package works without the framework.
+- Laravel for Go (`go.laravel.com` v0.4.0) when using the `laravelpagespeed` adapter. The root `pagespeed` package works without the framework.
 
 ## Installation
 
