@@ -51,4 +51,4 @@ Common symptoms, root causes, and fixes when running `laravel-go-page-speed` mid
 
 - **Symptom:** `APISecurityHeaders` sets `X-Content-Type-Options` and `X-Frame-Options` but omits `Strict-Transport-Security`.
 - **Cause:** `APISecurityHeaders` checks `r.IsSecure()`. Behind a reverse proxy terminating TLS, `r.IsSecure()` returns `false` unless trusted proxies are configured in Laravel for Go.
-- **Fix:** Configure trusted proxies in `laravel.Options.Middleware` (`m.Proxies`) so Laravel for Go honours `X-Forwarded-Proto: https`.
+- **Fix:** Configure trusted proxies in `laravel.Options.Middleware` (`m.TrustedProxies`) so Laravel for Go honours `X-Forwarded-Proto: https`.

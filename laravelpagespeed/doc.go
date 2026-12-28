@@ -1,5 +1,5 @@
 // Package laravelpagespeed integrates renatomarinho/laravel-page-speed with
-// Laravel for Go (go.laravel.com v0.3.0): configuration loading, application
+// Laravel for Go (go.laravel.com v0.7.0): configuration loading, application
 // package registration, eight HTML optimization middlewares, a composite HTML
 // pipeline middleware, and eight API performance middlewares.
 //
